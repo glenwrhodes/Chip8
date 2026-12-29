@@ -76,9 +76,11 @@ MemoryDump memoryDump(const chip8::Chip8& machine);
 constexpr int kKeypadLayout[4][4] = {{0x1, 0x2, 0x3, 0xC}, {0x4, 0x5, 0x6, 0xD}, {0x7, 0x8, 0x9, 0xE}, {0xA, 0x0, 0xB, 0xF}};
 
 // Where things go in the debugger view for a given display scale. The second
-// form is for a different picture in the display's place (the handheld shell):
-// the panels go to its right and below it.
+// form is for a different picture in the display's place: the panels go to
+// its right and below it, or with `beside` all in the column to its right
+// (for the handheld shell, which has its own keypad, so no keypad panel).
 struct DebugLayout {
+    bool beside;     // everything in the right-hand column; keypadX is -1
     int fontScale;   // font pixels are fontScale x fontScale blocks
     int panelX;      // left edge of the side panel (the divider line)
     int textX;       // left edge of the register column
@@ -97,7 +99,7 @@ struct DebugLayout {
     int height;
 };
 DebugLayout debugLayout(int scale);
-DebugLayout debugLayout(int scale, int displayWidth, int displayHeight);
+DebugLayout debugLayout(int scale, int displayWidth, int displayHeight, bool beside = false);
 
 // The word shown next to the CODE heading: RUNNING, PAUSED or BREAK
 // (paused at a breakpoint); empty without a debugger.
@@ -107,8 +109,10 @@ std::string debugStatus(const chip8::Debugger* debugger);
 // run; values that differ from it are highlighted. `debugger`, if given, adds
 // the run's status and a marker beside each line of code with a breakpoint.
 // `screen`, if given, is drawn in place of the display (the cartridge picker,
-// or the whole handheld shell); the panels are laid out around its size.
+// or the whole handheld shell); the panels are laid out around its size, all
+// beside it if `beside` is set.
 Image renderDebugView(const chip8::Chip8& machine, int scale, const chip8::Chip8* previous = nullptr,
-                      const chip8::Debugger* debugger = nullptr, const Image* screen = nullptr);
+                      const chip8::Debugger* debugger = nullptr, const Image* screen = nullptr,
+                      bool beside = false);
 
 }  // namespace gfx

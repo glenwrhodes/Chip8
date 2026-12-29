@@ -119,7 +119,7 @@ void drawMemory(Image& image, const DebugLayout& l, const chip8::Chip8& m, const
 
 void drawSprite(Image& image, const DebugLayout& l, const chip8::Chip8& m) {
     const int f = l.fontScale, cell = l.spriteCell;
-    drawText(image, l.spriteX, l.bottomY, "SPRITE AT I", kPanelHeading, f);
+    drawText(image, l.spriteX, l.bottomY, l.beside ? "SPRITE" : "SPRITE AT I", kPanelHeading, f);
     const int top = lineY(l, l.bottomY, kCodeFirstLine);
     fillRect(image, l.spriteX, top, 8 * cell, kSpriteRows * cell, kPixelGap);
     const int inner = cell >= 4 ? cell - 1 : cell;  // a 1px grid between cells, as on the display
@@ -240,8 +240,9 @@ DebugLayout debugLayout(int scale) {
     return debugLayout(scale, chip8::kDisplayWidth * scale, chip8::kDisplayHeight * scale);
 }
 
-DebugLayout debugLayout(int scale, int displayWidth, int displayHeight) {
+DebugLayout debugLayout(int scale, int displayWidth, int displayHeight, bool beside) {
     DebugLayout l{};
+    l.beside = beside;
     l.fontScale = std::max(1, scale / 5);
     const int f = l.fontScale, advance = kGlyphAdvance * f;
     l.lineHeight = 10 * f;
@@ -252,15 +253,30 @@ DebugLayout debugLayout(int scale, int displayWidth, int displayHeight) {
     l.textX = displayWidth + 2 * advance;
     l.codeX = l.textX + (kRegisterChars + kColumnGap) * advance;
     l.textY = 5 * f;
-    const int topHeight = std::max(displayHeight, l.textY + kRegisterLines * l.lineHeight + 2 * f);
+    const int panelTextHeight = l.textY + kRegisterLines * l.lineHeight + 2 * f;
+    l.spriteCell = 5 * f;
+    l.keySize = 14 * f;
+    l.keyGap = 3 * f;
+
+    if (beside) {
+        // Everything in the column to the right of the picture: under the
+        // registers and code, memory, the sprite and the stack side by side.
+        // No keypad panel: the picture (the handheld) has its own.
+        l.bottomY = panelTextHeight + f + 5 * f;
+        l.memoryX = l.textX;
+        l.spriteX = l.memoryX + (kMemoryChars + 2) * advance;
+        l.stackX = l.spriteX + 8 * l.spriteCell + 2 * advance;
+        l.keypadX = -1;
+        l.width = std::max(displayWidth + kPanelChars * advance, l.stackX + (kStackChars + 1) * advance);
+        l.height = std::max(displayHeight, l.bottomY + kLowerLines * l.lineHeight + 3 * f);
+        return l;
+    }
+    const int topHeight = std::max(displayHeight, panelTextHeight);
 
     // Below a divider: memory and the sprite under the display, the stack
     // under the register column and the keypad under the code column (or
     // further right when the display is too small for them to fit).
     l.bottomY = topHeight + f + 5 * f;
-    l.spriteCell = 5 * f;
-    l.keySize = 14 * f;
-    l.keyGap = 3 * f;
     l.memoryX = 2 * advance;
     l.spriteX = l.memoryX + (kMemoryChars + kSectionGap) * advance;
     const int spriteWidth = std::max(8 * l.spriteCell, textWidth("SPRITE AT I", f));
@@ -280,23 +296,28 @@ std::string debugStatus(const chip8::Debugger* debugger) {
 }
 
 Image renderDebugView(const chip8::Chip8& machine, int scale, const chip8::Chip8* previous,
-                      const chip8::Debugger* debugger, const Image* screen) {
+                      const chip8::Debugger* debugger, const Image* screen, bool beside) {
     const Image display = screen ? Image(0, 0) : renderDisplay(machine, scale);
     const Image& picture = screen ? *screen : display;
-    const DebugLayout l = debugLayout(scale, picture.width, picture.height);
+    const DebugLayout l = debugLayout(scale, picture.width, picture.height, beside);
     const int f = l.fontScale;
     Image image(l.width, l.height, kPanelBackground);
     blit(image, picture, 0, 0);
     const int dividerY = l.bottomY - 5 * f - f;
-    fillRect(image, l.panelX, 0, f, dividerY, kPanelDivider);
-    fillRect(image, 0, dividerY, l.width, f, kPanelDivider);
+    if (beside) {
+        fillRect(image, l.panelX, 0, f, l.height, kPanelDivider);
+        fillRect(image, l.panelX, dividerY, l.width - l.panelX, f, kPanelDivider);
+    } else {
+        fillRect(image, l.panelX, 0, f, dividerY, kPanelDivider);
+        fillRect(image, 0, dividerY, l.width, f, kPanelDivider);
+    }
 
     drawRegisters(image, l, machine, previous);
     drawCode(image, l, machine, debugger);
     drawMemory(image, l, machine, previous);
     drawSprite(image, l, machine);
     drawStack(image, l, machine, previous);
-    drawKeypad(image, l, machine);
+    if (l.keypadX >= 0) drawKeypad(image, l, machine);
     return image;
 }
 

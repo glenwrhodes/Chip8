@@ -81,11 +81,13 @@ TEST_CASE("shell+debug is the handheld with the debugger's panels laid out aroun
     m.setKey(0xA, true);
     const auto shell = gfx::renderShellView(m, 10, gfx::renderDisplay(m, 10));
     const auto image = gfx::renderView(view, m, 10);
-    const auto l = gfx::debugLayout(10, shell.width, shell.height);
+    const auto l = gfx::debugLayout(10, shell.width, shell.height, true);
     CHECK(image.width == l.width);
-    CHECK(image.height == l.height);
+    CHECK(image.height == shell.height);  // everything fits beside the handheld
     CHECK(l.panelX == shell.width);
-    CHECK(l.bottomY > shell.height);
+    CHECK(l.memoryX > shell.width);
+    CHECK(l.stackX > l.memoryX);
+    CHECK(l.keypadX == -1);  // the handheld's own keypad is enough
     bool same = true;
     for (int y = 0; y < shell.height; ++y) {
         for (int x = 0; x < shell.width; ++x) same = same && image.at(x, y) == shell.at(x, y);

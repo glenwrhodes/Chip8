@@ -31,7 +31,7 @@ Image renderView(View view, const chip8::Chip8& machine, int scale, const chip8:
         case View::Shell: return renderShellView(machine, scale, screen);
         case View::ShellDebug: {
             const Image shell = renderShellView(machine, scale, screen);
-            return renderDebugView(machine, scale, previous, picker ? nullptr : debugger, &shell);
+            return renderDebugView(machine, scale, previous, picker ? nullptr : debugger, &shell, true);
         }
         case View::Screen: break;
     }

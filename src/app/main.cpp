@@ -4,6 +4,8 @@
 // Usage:
 //   chip8 [ROM] [options]          play in a window (the ROM file, or a built-in demo)
 //   chip8 FOLDER [options]         choose a game from the ROMs in a folder (the cartridge picker)
+//   chip8                          the window, with the picker for the roms folder next to the
+//                                  program if there is one (otherwise the digits demo)
 //   chip8 [ROM] [options] --check  run headless and exit; no window
 //   chip8 [ROM] [options] --frames DIR
 //                                  save every frame of the display as a PNG; no window
@@ -378,6 +380,13 @@ int main(int argc, char** argv) {
     if (!parseArgs(argc, argv, opts)) {
         printUsage();
         return 2;
+    }
+    // Started with nothing to run (double-clicked): the window shows the
+    // picker for the roms folder next to the program, if there is one.
+    if (opts.romPath.empty() && !opts.demoGiven && !opts.headless() && argc > 0) {
+        std::error_code ec;
+        const auto roms = std::filesystem::absolute(argv[0], ec).parent_path() / "roms";
+        if (!ec && std::filesystem::is_directory(roms, ec)) opts.romPath = roms.string();
     }
 
     Program program;  // a demo's bytes and symbols; empty for ROMs

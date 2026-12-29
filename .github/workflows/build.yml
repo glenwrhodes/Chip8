@@ -1,0 +1,100 @@
+# Builds Chip8 on a clean Windows machine, tests it, packs chip8-windows.zip,
+# starts the program from the unzipped copy, and publishes the zip as a release.
+# The README's download link (releases/latest/download/chip8-windows.zip) always
+# points at the newest release, and public releases download without a login.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # to create the release
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Unit tests
+        run: .\build\Release\chip8_tests.exe
+
+      - name: Headless runs (--check)
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=build/Release/chip8.exe
+          "$exe" --demo selftest --check
+          "$exe" --demo ship --input scripts/ship_spiral.txt --check
+          for game in outlaw slipperyslope caveexplorer chipwar fuse knumberknower; do
+            "$exe" "roms/$game.ch8" --input "scripts/$game.txt" --check
+          done
+          "$exe" roms --input scripts/picker.txt --check | tee picker.log
+          grep -q "started slipperyslope.ch8" picker.log
+
+      - name: The program needs no Visual C++ runtime DLLs
+        shell: bash
+        run: |
+          if grep -qa -E 'VCRUNTIME140|MSVCP140' build/Release/chip8.exe; then
+            echo "chip8.exe needs the Visual C++ runtime; it should be linked in (/MT)"
+            exit 1
+          fi
+
+      - name: Pack chip8-windows.zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item build\Release\chip8.exe dist\
+          Copy-Item -Recurse roms dist\roms
+          Copy-Item README.md dist\
+          Compress-Archive -Path dist\* -DestinationPath chip8-windows.zip
+          Get-Item chip8-windows.zip | Format-List Name, Length
+
+      - name: Start the program from the unzipped copy in an empty folder
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'chip8-unzipped'
+          New-Item -ItemType Directory $dir | Out-Null
+          Expand-Archive chip8-windows.zip -DestinationPath $dir
+          Set-Location $dir
+          Get-ChildItem -Recurse -Name
+
+          function Assert-Ok($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed with exit code $LASTEXITCODE" } }
+          .\chip8.exe roms\outlaw.ch8 --check;  Assert-Ok 'a game from the zip'
+          .\chip8.exe roms --check;             Assert-Ok 'the list of games from the zip'
+
+          # As if double-clicked: no arguments, so the window opens the list of
+          # games next to chip8.exe. The offscreen video driver needs no screen.
+          $env:SDL_VIDEODRIVER = 'offscreen'
+          .\chip8.exe --count 120 --mute --screenshot started.png; Assert-Ok 'the window'
+          if (-not (Test-Path started.png) -or (Get-Item started.png).Length -lt 1000) { throw 'no picture from the window' }
+          Copy-Item started.png $env:GITHUB_WORKSPACE
+
+      - name: Keep the window's picture and the zip with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: chip8-windows
+          path: |
+            chip8-windows.zip
+            started.png
+
+      - name: Publish the release
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" chip8-windows.zip \
+            --target "$GITHUB_SHA" \
+            --title "Chip8 build ${GITHUB_RUN_NUMBER}" \
+            --notes "Built from ${GITHUB_SHA::7}. Download chip8-windows.zip, unzip it into a folder and double-click chip8.exe. See the README for the keys." \
+            --latest

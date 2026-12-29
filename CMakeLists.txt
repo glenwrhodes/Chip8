@@ -6,6 +6,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Link the Visual C++ runtime into the program (/MT), so chip8.exe runs on PCs
+# that don't have the Visual C++ Redistributable installed. The policy default
+# makes SDL's build (which asks for an older CMake) follow the same setting.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(SDL_FORCE_STATIC_VCRT ON CACHE BOOL "" FORCE)
+
 include(FetchContent)
 
 # SDL2, downloaded into build/ and linked statically (no DLL, nothing installed).
