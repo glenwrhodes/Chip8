@@ -35,12 +35,14 @@ void press(frontend::Session& session, int key, int frames = 4, int gap = 4) {
 
 }  // namespace
 
-TEST_CASE("roms/ lists the three games in catalogue order, with their authors and years") {
+TEST_CASE("roms/ lists the six games in catalogue order, with their authors and years") {
     std::vector<frontend::CatalogEntry> entries;
     std::string error;
     REQUIRE(frontend::scanRomFolder(kRoms, entries, error));
-    REQUIRE(entries.size() == 3);
+    REQUIRE(entries.size() == 6);
     CHECK(entries[0].title == "Outlaw");
+    CHECK(entries[5].title == "Knumber Knower");
+    CHECK(entries[5].year == "2023");
     CHECK(entries[1].title == "Slippery Slope");
     CHECK(entries[1].year == "2018");
     CHECK(entries[2].title == "Cave Explorer");

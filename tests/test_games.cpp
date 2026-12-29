@@ -89,3 +89,41 @@ TEST_CASE("Outlaw: the player shoots the outlaw twice and is never shot") {
     CHECK(outlawHits == 2);
     CHECK(playerHits == 0);
 }
+
+TEST_CASE("ChipWar: the script's attack wins a territory") {
+    // Territories are 8x8 tiles from (8, 4); the AI's are solid, so the pixel
+    // just inside a tile's corner is lit for the AI and dark for the player.
+    auto playerTerritories = [](const Chip8& m) {
+        int n = 0;
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 6; ++c) n += m.pixel(9 + 8 * c, 5 + 8 * r) ? 0 : 1;
+        return n;
+    };
+    int before = 0, after = 0;
+    bool won = false;
+    play("chipwar", [&](const Chip8& m, int f) {
+        if (f == 300) before = playerTerritories(m);
+        if (f == 690) {
+            after = playerTerritories(m);
+            won = !m.pixel(9 + 8 * 4, 5);  // top row, fifth territory: was the AI's
+        }
+    });
+    CHECK(before == 10);
+    CHECK(after == 11);
+    CHECK(won);
+}
+
+TEST_CASE("Knumber Knower: the script answers four questions right") {
+    int score = -1;
+    play("knumberknower", [&](const Chip8& m, int) {
+        // The game keeps its score as decimal digits at 0xCE8-0xCEE, ones last.
+        score = m.memory[0xCED] * 10 + m.memory[0xCEE];
+    });
+    CHECK(score == 4);
+}
+
+TEST_CASE("Fuse: the fuse burns 16 steps before it goes out, and E brings up the score") {
+    int score = -1;
+    play("fuse", [&](const Chip8& m, int) { score = m.v[7]; });  // v7: the score's low digits
+    CHECK(score == 16);
+}

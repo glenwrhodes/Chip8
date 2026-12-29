@@ -1,0 +1,14 @@
+# Knumber Knower: four right answers in a row.
+#   chip8 roms/knumberknower.ch8 --input scripts/knumberknower.txt --frames frames/knumberknower
+# W (keypad 5) gets past the title; then A / W / D (7 / 5 / 9) say the top
+# number is greater than / equal to / less than the bottom one. The answers
+# were read from register VA (the game's own answer) at a breakpoint on the
+# answer loop at 30F, e.g. "frame 50: break 30F".
+frame 60: press 5 for 5
+frame 120: press 5 for 5
+frame 180: press 5 for 5     # first question: 39 / 40
+frame 230: press 9 for 5     # less
+frame 305: press 7 for 5     # 58 / 09: greater
+frame 380: press 9 for 5     # less
+frame 455: press 9 for 5     # 18 / 81: less
+frame 600: end

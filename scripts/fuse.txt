@@ -1,0 +1,13 @@
+# Fuse: starts a game, lays three line fragments, lets the fuse burn out,
+# then shows the score.
+#   chip8 roms/fuse.ch8 --input scripts/fuse.txt --frames frames/fuse
+# W A S D move the fragment (keypad 5 7 8 9), E lays it down (6). The fuse
+# burns along the lines on the screen; lay fragments ahead of it to keep it alive.
+frame 60:  press 6 for 5     # title: any key starts
+frame 100: press 6 for 5     # lay a fragment
+frame 140: press 9 for 12    # move right...
+frame 170: press 6 for 5     # ...and lay another
+frame 210: press 8 for 12    # move down...
+frame 240: press 6 for 5     # ...and another
+frame 500: press 6 for 5     # the fuse has burnt out: E shows the score
+frame 640: end

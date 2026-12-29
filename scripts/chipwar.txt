@@ -1,0 +1,11 @@
+# ChipWar: one attack that wins a territory, then the AI's turn.
+#   chip8 roms/chipwar.ch8 --input scripts/chipwar.txt --frames frames/chipwar
+# Keys: W A S D move the cursor (keypad 5 7 8 9), E selects and attacks (6),
+# Q ends the turn (4). Your territories are the outlined ones. The cursor
+# starts on the top-left territory; the board wraps round.
+frame 320: press 7 for 5     # left: wraps to the right-hand end of the top row (3 troops)
+frame 345: press 6 for 5     # select it
+frame 370: press 7 for 5     # aim left, at the AI's 2 troops
+frame 395: press 6 for 5     # attack: the dice roll, and the territory is won
+frame 700: press 4 for 5     # end the turn; the AI attacks
+frame 1300: end
