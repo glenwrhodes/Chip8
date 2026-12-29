@@ -31,7 +31,31 @@ constexpr std::uint16_t kAddressMask = 0x0FFF;
 
 }  // namespace
 
+const char* describe(StepResult result) {
+    switch (result) {
+        case StepResult::Ok: return "ok";
+        case StepResult::UnknownOpcode: return "unknown opcode";
+        case StepResult::StackOverflow: return "stack overflow (too many nested calls)";
+        case StepResult::StackUnderflow: return "stack underflow (return with no call)";
+    }
+    return "?";
+}
+
 Chip8::Chip8() { reset(); }
+
+void Chip8::tickTimers() {
+    if (delayTimer > 0) --delayTimer;
+    if (soundTimer > 0) --soundTimer;
+}
+
+StepResult Chip8::runFrame(int instructions) {
+    for (int n = 0; n < instructions; ++n) {
+        const StepResult result = step();
+        if (result != StepResult::Ok) return result;
+    }
+    tickTimers();
+    return StepResult::Ok;
+}
 
 void Chip8::reset() {
     memory.fill(0);
@@ -71,20 +95,57 @@ StepResult Chip8::step() {
                 display.fill(0);
                 return StepResult::Ok;
             }
+            if (opcode == 0x00EE) {  // 00EE: return from subroutine
+                if (sp == 0) return StepResult::StackUnderflow;
+                pc = stack[--sp];
+                return StepResult::Ok;
+            }
             break;
         case 0x1:  // 1NNN: jump to NNN
             pc = nnn;
             return StepResult::Ok;
+        case 0x2:  // 2NNN: call subroutine at NNN
+            if (sp == kStackDepth) return StepResult::StackOverflow;
+            stack[sp++] = pc;
+            pc = nnn;
+            return StepResult::Ok;
+        case 0x3:  // 3XNN: skip the next instruction if VX == NN
+            if (v[x] == nn) pc = (pc + 2) & kAddressMask;
+            return StepResult::Ok;
+        case 0x4:  // 4XNN: skip the next instruction if VX != NN
+            if (v[x] != nn) pc = (pc + 2) & kAddressMask;
+            return StepResult::Ok;
         case 0x6:  // 6XNN: VX = NN
             v[x] = nn;
+            return StepResult::Ok;
+        case 0x7:  // 7XNN: VX += NN (wraps at 256, VF is not touched)
+            v[x] = static_cast<std::uint8_t>(v[x] + nn);
+            return StepResult::Ok;
+        case 0x8:
+            if (n == 0x0) {  // 8XY0: VX = VY
+                v[x] = v[y];
+                return StepResult::Ok;
+            }
+            break;
+        case 0xA:  // ANNN: I = NNN
+            i = nnn;
             return StepResult::Ok;
         case 0xD:  // DXYN: draw an 8xN sprite from memory[I] at (VX, VY)
             drawSprite(x, y, n);
             return StepResult::Ok;
         case 0xF:
-            if (nn == 0x29) {  // FX29: I = address of the font glyph for the low nibble of VX
-                i = static_cast<std::uint16_t>(kFontStart + (v[x] & 0xF) * kFontGlyphBytes);
-                return StepResult::Ok;
+            switch (nn) {
+                case 0x07:  // FX07: VX = delay timer
+                    v[x] = delayTimer;
+                    return StepResult::Ok;
+                case 0x15:  // FX15: delay timer = VX
+                    delayTimer = v[x];
+                    return StepResult::Ok;
+                case 0x29:  // FX29: I = address of the font glyph for the low nibble of VX
+                    i = static_cast<std::uint16_t>(kFontStart + (v[x] & 0xF) * kFontGlyphBytes);
+                    return StepResult::Ok;
+                default:
+                    break;
             }
             break;
         default:

@@ -4,7 +4,6 @@
 #include <vector>
 
 #include "core/chip8.h"
-#include "core/demo_program.h"
 
 using chip8::Chip8;
 using chip8::StepResult;
@@ -116,19 +115,82 @@ TEST_CASE("an unimplemented opcode is reported") {
     CHECK(m.lastOpcode == 0xE09E);
 }
 
-TEST_CASE("the demo program draws 1 2 3 and then loops in place") {
-    Chip8 m;
-    REQUIRE(m.loadProgram(chip8::kDemoProgram));
-    for (int n = 0; n < 100; ++n) REQUIRE(m.step() == StepResult::Ok);
-    CHECK(m.pc == 0x21C);
-    // Each digit matches its font glyph at (24|30|36, 13).
-    for (int digit = 1; digit <= 3; ++digit) {
-        const int x0 = 24 + (digit - 1) * 6;
-        for (int row = 0; row < 5; ++row) {
-            const std::uint8_t bits = m.memory[0x050 + digit * 5 + row];
-            for (int col = 0; col < 4; ++col) {
-                CHECK(m.pixel(x0 + col, 13 + row) == ((bits & (0x80 >> col)) != 0));
-            }
-        }
-    }
+TEST_CASE("2NNN calls and 00EE returns") {
+    // 200: call 300 ... 300: V0 = 7, return
+    auto m = machineWith({0x2300});
+    m.memory[0x300] = 0x60;
+    m.memory[0x301] = 0x07;
+    m.memory[0x302] = 0x00;
+    m.memory[0x303] = 0xEE;
+
+    m.step();
+    CHECK(m.pc == 0x300);
+    CHECK(m.sp == 1);
+    CHECK(m.stack[0] == 0x202);  // return address is the instruction after the call
+    m.step();
+    CHECK(m.v[0] == 7);
+    m.step();
+    CHECK(m.pc == 0x202);
+    CHECK(m.sp == 0);
+}
+
+TEST_CASE("nested calls are limited to 16 and a stray return is caught") {
+    auto deep = machineWith({0x2200});  // calls itself forever
+    for (int n = 0; n < chip8::kStackDepth; ++n) REQUIRE(deep.step() == StepResult::Ok);
+    CHECK(deep.step() == StepResult::StackOverflow);
+
+    auto stray = machineWith({0x00EE});
+    CHECK(stray.step() == StepResult::StackUnderflow);
+}
+
+TEST_CASE("3XNN skips when equal, 4XNN skips when not equal") {
+    // V1 = 5, then each skip test is followed by a 2-byte instruction to skip over.
+    auto m = machineWith({0x6105, 0x3105, 0x0000, 0x3106, 0x4105, 0x4106});
+    m.step();
+    m.step();
+    CHECK(m.pc == 0x206);  // 3105: equal, skipped
+    m.step();
+    CHECK(m.pc == 0x208);  // 3106: not equal, no skip
+    m.step();
+    CHECK(m.pc == 0x20A);  // 4105: equal, no skip
+    m.step();
+    CHECK(m.pc == 0x20E);  // 4106: not equal, skipped
+}
+
+TEST_CASE("7XNN adds, wrapping at 256, and leaves VF alone") {
+    auto m = machineWith({0x6FAA, 0x60FE, 0x7003, 0x7001});
+    for (int n = 0; n < 3; ++n) m.step();
+    CHECK(m.v[0] == 0x01);  // 0xFE + 3 wraps
+    CHECK(m.v[0xF] == 0xAA);
+    m.step();
+    CHECK(m.v[0] == 0x02);
+}
+
+TEST_CASE("8XY0 copies a register and ANNN sets I") {
+    auto m = machineWith({0x6342, 0x8530, 0xA123});
+    for (int n = 0; n < 3; ++n) m.step();
+    CHECK(m.v[5] == 0x42);
+    CHECK(m.v[3] == 0x42);
+    CHECK(m.i == 0x123);
+}
+
+TEST_CASE("FX15 sets the delay timer, FX07 reads it, and it counts down at each tick") {
+    auto m = machineWith({0x6403, 0xF415, 0xF707});
+    for (int n = 0; n < 3; ++n) m.step();
+    CHECK(m.delayTimer == 3);
+    CHECK(m.v[7] == 3);
+    m.tickTimers();
+    m.tickTimers();
+    CHECK(m.delayTimer == 1);
+    m.tickTimers();
+    m.tickTimers();  // stops at 0, doesn't wrap
+    CHECK(m.delayTimer == 0);
+}
+
+TEST_CASE("runFrame runs a frame of instructions, then ticks the timers once") {
+    auto m = machineWith({0x6005, 0xF015, 0x1204});  // set DT = 5, then loop
+    m.runFrame(12);
+    CHECK(m.delayTimer == 4);
+    m.runFrame(12);
+    CHECK(m.delayTimer == 3);
 }

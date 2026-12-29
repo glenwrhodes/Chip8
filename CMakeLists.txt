@@ -35,7 +35,7 @@ if(CHIP8_BUILD_TESTS)
     FetchContent_MakeAvailable(doctest)
 
     enable_testing()
-    add_executable(chip8_tests tests/test_main.cpp tests/test_core.cpp tests/test_png.cpp)
+    add_executable(chip8_tests tests/test_main.cpp tests/test_core.cpp tests/test_demos.cpp tests/test_png.cpp)
     target_include_directories(chip8_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(chip8_tests PRIVATE chip8_gfx)
     add_test(NAME chip8_tests COMMAND chip8_tests)
