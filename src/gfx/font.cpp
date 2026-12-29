@@ -69,6 +69,7 @@ constexpr GlyphArt kGlyphs[] = {
     {'[', {".###.", ".#...", ".#...", ".#...", ".#...", ".#...", ".###."}},
     {']', {".###.", "...#.", "...#.", "...#.", "...#.", "...#.", ".###."}},
     {'_', {".....", ".....", ".....", ".....", ".....", ".....", "#####"}},
+    {'x', {".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#"}},  // for hex: 0x2A
 };
 // clang-format on
 
@@ -98,9 +99,12 @@ const FontTable& table() {
     return font;
 }
 
+// Lower case has no glyphs of its own (except 'x'), so it is drawn as upper case.
 unsigned char lookup(char c) {
-    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-    return static_cast<unsigned char>(c);
+    const auto index = static_cast<unsigned char>(c);
+    if (index < 128 && table().present[index]) return index;
+    if (c >= 'a' && c <= 'z') return static_cast<unsigned char>(c - 'a' + 'A');
+    return index;
 }
 
 }  // namespace

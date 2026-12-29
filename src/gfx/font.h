@@ -16,7 +16,8 @@ constexpr int kGlyphHeight = 7;
 constexpr int kGlyphAdvance = 6;  // one blank column between characters
 
 // The glyph's rows, top first; bit 4 is the leftmost pixel. Lower case is
-// drawn as upper case; a character the font doesn't have is a hollow box.
+// drawn as upper case, except a small 'x' for hex numbers (0x2A); a character
+// the font doesn't have is a hollow box.
 std::array<std::uint8_t, kGlyphHeight> glyphRows(char c);
 bool hasGlyph(char c);
 

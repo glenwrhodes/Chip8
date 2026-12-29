@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tiny Moosh Games Inc.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <string>
 
 #include "core/chip8.h"
@@ -20,6 +21,15 @@ std::string ink(const gfx::Image& image, int x, int y, int w, int h, std::uint32
         out += '\n';
     }
     return out;
+}
+
+// True if `text`, drawn at (x, y) in the view's font, has the same shape as
+// the same text drawn on its own (colours aside).
+bool showsText(const gfx::Image& image, int x, int y, const std::string& text, int f, std::uint32_t background) {
+    const int w = gfx::textWidth(text, f), h = gfx::kGlyphHeight * f;
+    gfx::Image expected(w, h, background);
+    gfx::drawText(expected, 0, 0, text, background ^ 0xFFFFFF, f);
+    return ink(image, x, y, w, h, background) == ink(expected, 0, 0, w, h, background);
 }
 
 }  // namespace
@@ -72,7 +82,31 @@ TEST_CASE("the register panel lists V0-VF, PC, I, the opcode, SP and both timers
     CHECK(lines[13] == "DT 3C    ST 05");
 }
 
-TEST_CASE("the debug view is the display with the register text drawn beside it") {
+TEST_CASE("the code listing disassembles around PC, with the instruction at PC marked") {
+    chip8::Chip8 m;
+    const std::array<std::uint8_t, 8> program = {0x6A, 0x2B, 0xA2, 0xF0, 0xD0, 0x15, 0x12, 0x00};
+    m.loadProgram(program);
+    m.pc = 0x204;
+    auto listing = gfx::codeListing(m);
+    REQUIRE(listing.lines.size() == gfx::kCodeLines);
+    CHECK(listing.current == 4);  // four instructions above it: 1FC 1FE 200 202
+    CHECK(listing.lines[2] == "200 6A2B  LD VA, 0x2B");
+    CHECK(listing.lines[3] == "202 A2F0  LD I, 0x2F0");
+    CHECK(listing.lines[4] == "204 D015  DRW V0, V1, 5");
+    CHECK(listing.lines[5] == "206 1200  JP 0x200");
+    CHECK(listing.lines[6] == "208 0000  SYS 0x000");
+
+    m.pc = 0x000;  // at the start of memory the listing can't go back
+    listing = gfx::codeListing(m);
+    CHECK(listing.current == 0);
+    CHECK(listing.lines[0].starts_with("000 "));
+    m.pc = 0xFFE;  // nor past the end
+    listing = gfx::codeListing(m);
+    CHECK(listing.current == gfx::kCodeLines - 1);
+    CHECK(listing.lines.back().starts_with("FFE "));
+}
+
+TEST_CASE("the debug view is the display with the registers and code drawn beside it") {
     chip8::Chip8 m;
     m.display[5] = 1;
     m.v[3] = 0xAB;
@@ -92,16 +126,22 @@ TEST_CASE("the debug view is the display with the register text drawn beside it"
     CHECK(same);
 
     // Each line of the panel has the same shape as that text drawn on its own.
+    const int f = layout.fontScale;
     const auto lines = gfx::registerLines(m);
     for (std::size_t n = 0; n < lines.size(); ++n) {
-        const int f = layout.fontScale;
-        const int w = gfx::textWidth(lines[n], f), h = gfx::kGlyphHeight * f;
-        gfx::Image expected(w, h, gfx::kPanelBackground);
-        gfx::drawText(expected, 0, 0, lines[n], gfx::kPanelValue, f);
         const int y = layout.textY + static_cast<int>(n) * layout.lineHeight;
-        CHECK_MESSAGE(ink(image, layout.textX, y, w, h, gfx::kPanelBackground) ==
-                          ink(expected, 0, 0, w, h, gfx::kPanelBackground),
-                      "line ", n, ": ", lines[n]);
+        CHECK_MESSAGE(showsText(image, layout.textX, y, lines[n], f, gfx::kPanelBackground), "line ", n, ": ", lines[n]);
+    }
+    CHECK(showsText(image, layout.codeX, layout.textY, "CODE", f, gfx::kPanelBackground));
+    const auto listing = gfx::codeListing(m);
+    for (int k = 0; k < gfx::kCodeLines; ++k) {
+        const int y = layout.textY + (gfx::kCodeFirstLine + k) * layout.lineHeight;
+        // The instruction at PC is dark text on the highlight bar; the others are on the panel.
+        const bool current = k == listing.current;
+        const auto background = current ? gfx::kPanelHighlight : gfx::kPanelBackground;
+        CHECK_MESSAGE(showsText(image, layout.codeX, y, listing.lines[k], f, background), "code ", k, ": ",
+                      listing.lines[k]);
+        CHECK(image.at(layout.codeX - 2 * f, y) == background);
     }
 }
 
