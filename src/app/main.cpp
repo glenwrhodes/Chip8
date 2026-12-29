@@ -2,23 +2,31 @@
 // Copyright (c) 2026 Tiny Moosh Games Inc.
 //
 // Usage:
-//   chip8 [options] --check        run headless and exit (60 frames, or until the input script ends)
+//   chip8 [options] --check        run headless and exit
 //   chip8 [options] --frames DIR [--count N] [--scale S]
-//                                  save N frames (default 60) of the display as PNGs
+//                                  save N frames of the display as PNGs
 // Options:
-//   --demo NAME     built-in program: digits (default), bounce, counter, ship
+//   --demo NAME     built-in program: digits (default), bounce, counter, ship, selftest
 //   --input FILE    keypad script, e.g. "frame 120: press 6" (see core/input_script.h)
 //   --seed N        seed for the random opcode (CXNN); runs with the same seed are identical
+//
+// Both modes run the demo's own frame count (60 for most; the self-test needs
+// longer), or until the input script ends. A program that keeps its test
+// results at a "results" label with a RESULT_COUNT constant (the self-test)
+// gets them reported; --check then fails if any test failed.
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include "asm/assembler.h"
 #include "core/chip8.h"
 #include "core/demo_programs.h"
 #include "core/input_script.h"
@@ -35,8 +43,14 @@ struct Options {
     std::string framesDir;
     std::string inputFile;
     std::uint32_t seed = chip8::kDefaultSeed;
-    int frameCount = 60;
+    int frameCount = 0;  // 0: the demo's default
     int scale = 10;
+};
+
+// The program to run, plus its symbols if it was assembled.
+struct Program {
+    std::vector<std::uint8_t> bytes;
+    std::map<std::string, int> symbols;
 };
 
 void printUsage() {
@@ -93,17 +107,42 @@ bool parseArgs(int argc, char** argv, Options& opts) {
     return opts.check || !opts.framesDir.empty();
 }
 
-bool loadScript(const std::string& path, chip8::InputScript& script) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        std::fprintf(stderr, "error: cannot open input script %s\n", path.c_str());
+bool loadProgram(const chip8::Demo& demo, Program& program) {
+    if (demo.source.empty()) {
+        program.bytes.assign(demo.program.begin(), demo.program.end());
+        return true;
+    }
+    chip8asm::Assembly assembly;
+    std::string error;
+    if (!chip8asm::assemble(demo.source, assembly, error)) {
+        std::fprintf(stderr, "error: demo %.*s doesn't assemble: %s\n", static_cast<int>(demo.name.size()),
+                     demo.name.data(), error.c_str());
         return false;
     }
-    std::stringstream text;
-    text << file.rdbuf();
+    program.bytes = std::move(assembly.bytes);
+    program.symbols = std::move(assembly.symbols);
+    return true;
+}
+
+bool loadScript(const Options& opts, chip8::InputScript& script) {
+    std::string text;
+    std::string name = "default input";
+    if (!opts.inputFile.empty()) {
+        std::ifstream file(opts.inputFile, std::ios::binary);
+        if (!file) {
+            std::fprintf(stderr, "error: cannot open input script %s\n", opts.inputFile.c_str());
+            return false;
+        }
+        std::stringstream buffer;
+        buffer << file.rdbuf();
+        text = buffer.str();
+        name = opts.inputFile;
+    } else {
+        text = opts.demo->defaultInput;
+    }
     std::string error;
-    if (!chip8::parseInputScript(text.str(), script, error)) {
-        std::fprintf(stderr, "error: %s: %s\n", path.c_str(), error.c_str());
+    if (!chip8::parseInputScript(text, script, error)) {
+        std::fprintf(stderr, "error: %s: %s\n", name.c_str(), error.c_str());
         return false;
     }
     return true;
@@ -129,26 +168,51 @@ int litPixels(const chip8::Chip8& machine) {
     return count;
 }
 
-int runCheck(chip8::Chip8& machine, const chip8::InputScript& script) {
-    const int frames = std::max(60, script.lastFrame() + 1);
+// For programs that keep results at "results" (RESULT_COUNT bytes, 1 = pass):
+// prints a summary and returns true if all passed. Programs without them pass.
+bool reportResults(const chip8::Chip8& machine, const Program& program) {
+    const auto results = program.symbols.find("results");
+    const auto count = program.symbols.find("result_count");
+    if (results == program.symbols.end() || count == program.symbols.end()) return true;
+    int passed = 0;
+    std::string failed;
+    for (int k = 0; k < count->second; ++k) {
+        if (machine.memory[(results->second + k) & 0xFFF] == 1) {
+            ++passed;
+        } else {
+            failed += " " + std::to_string(k);
+        }
+    }
+    std::printf("self-test: %d/%d passed%s%s\n", passed, count->second, failed.empty() ? "" : ", failed:", failed.c_str());
+    return passed == count->second;
+}
+
+int frameCount(const Options& opts, const chip8::InputScript& script) {
+    if (opts.frameCount > 0) return opts.frameCount;
+    return std::max(opts.demo->defaultFrames, script.lastFrame() + 1);
+}
+
+int runCheck(chip8::Chip8& machine, const Program& program, const chip8::InputScript& script, const Options& opts) {
+    const int frames = frameCount(opts, script);
     chip8::InputPlayer input(script);
     for (int f = 0; f < frames; ++f) {
         if (!runFrame(machine, input, f)) return 1;
     }
     std::printf("check ok: %d frames, %d instructions, %zu key events, %d pixels lit, PC=%03X\n", frames,
                 frames * kInstructionsPerFrame, script.events.size(), litPixels(machine), machine.pc);
-    return 0;
+    return reportResults(machine, program) ? 0 : 1;
 }
 
-int runFrames(chip8::Chip8& machine, const chip8::InputScript& script, const Options& opts) {
+int runFrames(chip8::Chip8& machine, const Program& program, const chip8::InputScript& script, const Options& opts) {
     std::error_code ec;
     std::filesystem::create_directories(opts.framesDir, ec);
     if (ec) {
         std::fprintf(stderr, "error: cannot create %s: %s\n", opts.framesDir.c_str(), ec.message().c_str());
         return 1;
     }
+    const int frames = frameCount(opts, script);
     chip8::InputPlayer input(script);
-    for (int f = 0; f < opts.frameCount; ++f) {
+    for (int f = 0; f < frames; ++f) {
         if (!runFrame(machine, input, f)) return 1;
         char name[32];
         std::snprintf(name, sizeof name, "frame_%05d.png", f);
@@ -158,7 +222,8 @@ int runFrames(chip8::Chip8& machine, const chip8::InputScript& script, const Opt
             return 1;
         }
     }
-    std::printf("saved %d frames to %s\n", opts.frameCount, opts.framesDir.c_str());
+    std::printf("saved %d frames to %s\n", frames, opts.framesDir.c_str());
+    reportResults(machine, program);
     return 0;
 }
 
@@ -171,13 +236,18 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    Program program;
+    if (!loadProgram(*opts.demo, program)) return 1;
     chip8::InputScript script;
-    if (!opts.inputFile.empty() && !loadScript(opts.inputFile, script)) return 2;
+    if (!loadScript(opts, script)) return 2;
 
     chip8::Chip8 machine;
     machine.seedRandom(opts.seed);
-    machine.loadProgram(opts.demo->program);
+    if (!machine.loadProgram(program.bytes)) {
+        std::fprintf(stderr, "error: program is too big for memory\n");
+        return 1;
+    }
 
-    if (opts.check) return runCheck(machine, script);
-    return runFrames(machine, script, opts);
+    if (opts.check) return runCheck(machine, program, script, opts);
+    return runFrames(machine, program, script, opts);
 }
