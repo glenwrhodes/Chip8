@@ -7,6 +7,7 @@
 
 #include "core/chip8.h"
 #include "core/input_script.h"
+#include "gfx/view.h"
 
 namespace frontend {
 
@@ -16,6 +17,7 @@ struct WindowOptions {
     int frameLimit = 0;      // quit after this many frames (0: run until closed)
     std::string screenshot;  // with frameLimit: save the window's last picture here as PNG
     bool mute = false;       // don't open an audio device at all
+    gfx::View view = gfx::View::Screen;
 };
 
 // Runs until the window is closed, Esc is pressed or frameLimit is reached.

@@ -17,6 +17,7 @@
 //   --quirks P        quirk preset: vip (default) or octo
 //   --quirk Q=on|off  one quirk (see core/settings.h)
 //   --speed N         instructions per frame (default 12)
+//   --view V          what to show: screen (default) or debug (registers beside the display)
 //
 // A ROM can carry its settings in a file next to it with the same name and a
 // .cfg extension (game.ch8 -> game.cfg); options on the command line win.
@@ -49,7 +50,7 @@
 #include "core/input_script.h"
 #include "core/settings.h"
 #include "gfx/png.h"
-#include "gfx/screen.h"
+#include "gfx/view.h"
 
 namespace {
 
@@ -68,6 +69,7 @@ struct Options {
     int scale = 10;
     bool mute = false;
     std::string screenshot;
+    gfx::View view = gfx::View::Screen;
     std::vector<std::pair<std::string, std::string>> settings;  // from the command line, in order
 
     bool headless() const { return check || !framesDir.empty(); }
@@ -87,6 +89,7 @@ void printUsage() {
                  "       chip8 [ROM] [options] --frames DIR save each frame as a PNG\n"
                  "options: --demo NAME  --input SCRIPT  --seed N  --count N  --scale S\n"
                  "         --mute  --screenshot PNG (window, with --count)\n"
+                 "         --view screen|debug  --quirks vip|octo  --quirk NAME=on|off  --speed N\n"
                  "keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V   Esc quits\n"
                  "demos:");
     for (const auto& demo : chip8::kDemos) {
@@ -135,6 +138,12 @@ bool parseArgs(int argc, char** argv, Options& opts) {
             opts.mute = true;
         } else if (arg == "--screenshot" && hasValue) {
             opts.screenshot = argv[++a];
+        } else if (arg == "--view" && hasValue) {
+            if (!gfx::parseView(argv[++a], opts.view)) {
+                std::fprintf(stderr, "error: no view called '%s' (views: %.*s)\n", argv[a],
+                             static_cast<int>(gfx::kViewNames.size()), gfx::kViewNames.data());
+                return false;
+            }
         } else if (arg == "--quirks" && hasValue) {
             opts.settings.emplace_back("quirks", argv[++a]);
         } else if (arg == "--speed" && hasValue) {
@@ -309,7 +318,7 @@ int runFrames(chip8::Chip8& machine, const Program& program, const chip8::InputS
         char name[32];
         std::snprintf(name, sizeof name, "frame_%05d.png", f);
         const auto path = std::filesystem::path(opts.framesDir) / name;
-        if (!gfx::writePng(path, gfx::renderDisplay(machine, opts.scale))) {
+        if (!gfx::writePng(path, gfx::renderView(opts.view, machine, opts.scale))) {
             std::fprintf(stderr, "error: cannot write %s\n", path.string().c_str());
             return 1;
         }
@@ -361,6 +370,7 @@ int main(int argc, char** argv) {
     window.frameLimit = opts.frameCount;
     window.screenshot = opts.screenshot;
     window.mute = opts.mute;
+    window.view = opts.view;
     chip8::InputPlayer input(script);
     const int code = frontend::runWindow(machine, input, window);
     reportResults(machine, program);

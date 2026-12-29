@@ -11,7 +11,7 @@
 #include "app/keymap.h"
 #include "app/tone.h"
 #include "gfx/png.h"
-#include "gfx/screen.h"
+#include "gfx/view.h"
 
 namespace frontend {
 
@@ -103,8 +103,10 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
         }
     }
 
-    const int width = chip8::kDisplayWidth * options.scale;
-    const int height = chip8::kDisplayHeight * options.scale;
+    // The view's size doesn't change while it runs, so the first picture sets the window's size.
+    const gfx::Image first = gfx::renderView(options.view, machine, options.scale);
+    const int width = first.width;
+    const int height = first.height;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");  // keep pixels sharp when the window is resized
     sdl.window = SDL_CreateWindow(options.title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
                                   SDL_WINDOW_RESIZABLE);
@@ -118,7 +120,7 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
         std::fprintf(stderr, "error: cannot draw in the window: %s\n", SDL_GetError());
         return 1;
     }
-    SDL_RenderSetLogicalSize(sdl.renderer, width, height);  // letterbox, keep the 2:1 shape
+    SDL_RenderSetLogicalSize(sdl.renderer, width, height);  // letterbox, keep the view's shape
     sdl.texture = SDL_CreateTexture(sdl.renderer, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, width, height);
     if (!sdl.texture) {
         std::fprintf(stderr, "error: cannot create the screen texture: %s\n", SDL_GetError());
@@ -167,7 +169,7 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
         beeper.set(!halted && machine.soundTimer > 0);
 
         // Draw the same image the PNG frames use.
-        const gfx::Image image = gfx::renderDisplay(machine, options.scale);
+        const gfx::Image image = gfx::renderView(options.view, machine, options.scale);
         SDL_UpdateTexture(sdl.texture, nullptr, image.pixels.data(), image.width * 4);
         SDL_SetRenderDrawColor(sdl.renderer, 0, 0, 0, 255);
         SDL_RenderClear(sdl.renderer);

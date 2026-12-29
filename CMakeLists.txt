@@ -50,8 +50,10 @@ add_library(chip8_asm STATIC src/asm/assembler.cpp)
 target_include_directories(chip8_asm PUBLIC src)
 target_compile_options(chip8_asm PRIVATE ${CHIP8_WARNINGS})
 
-# Drawing and PNG output: plain pixel buffers, no SDL.
-add_library(chip8_gfx STATIC src/gfx/png.cpp src/gfx/screen.cpp)
+# Drawing and PNG output: plain pixel buffers, no SDL. The views (screen,
+# debugger) and their pixel font live here too.
+add_library(chip8_gfx STATIC src/gfx/png.cpp src/gfx/screen.cpp src/gfx/font.cpp src/gfx/debug_view.cpp
+                             src/gfx/view.cpp)
 target_link_libraries(chip8_gfx PUBLIC chip8_core)
 target_compile_options(chip8_gfx PRIVATE ${CHIP8_WARNINGS})
 
@@ -78,7 +80,8 @@ if(CHIP8_BUILD_TESTS)
     enable_testing()
     add_executable(chip8_tests tests/test_main.cpp tests/test_core.cpp tests/test_demos.cpp tests/test_input.cpp
                                tests/test_png.cpp tests/test_assembler.cpp tests/test_selftest.cpp
-                               tests/test_frontend.cpp tests/test_quirks.cpp tests/test_games.cpp)
+                               tests/test_frontend.cpp tests/test_quirks.cpp tests/test_games.cpp
+                               tests/test_debug_view.cpp)
     target_include_directories(chip8_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(chip8_tests PRIVATE chip8_gfx chip8_asm chip8_frontend)
     target_compile_options(chip8_tests PRIVATE ${CHIP8_WARNINGS})
