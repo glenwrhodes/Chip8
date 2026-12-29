@@ -174,6 +174,123 @@ TEST_CASE("8XY0 copies a register and ANNN sets I") {
     CHECK(m.i == 0x123);
 }
 
+namespace {
+// Sets V1 = a, V2 = b (and VF = 0x77 to see it change), runs one 8-group opcode.
+Chip8 runAlu(std::uint16_t opcode, std::uint8_t a, std::uint8_t b) {
+    auto m = machineWith({static_cast<std::uint16_t>(0x6100 | a), static_cast<std::uint16_t>(0x6200 | b), 0x6F77, opcode});
+    for (int n = 0; n < 4; ++n) REQUIRE(m.step() == StepResult::Ok);
+    return m;
+}
+}  // namespace
+
+TEST_CASE("8XY1, 8XY2, 8XY3: OR, AND, XOR reset VF to 0 (COSMAC VIP)") {
+    auto orM = runAlu(0x8121, 0b1100'0000, 0b1010'0000);
+    CHECK(orM.v[1] == 0b1110'0000);
+    CHECK(orM.v[0xF] == 0);
+    auto andM = runAlu(0x8122, 0b1100'0000, 0b1010'0000);
+    CHECK(andM.v[1] == 0b1000'0000);
+    CHECK(andM.v[0xF] == 0);
+    auto xorM = runAlu(0x8123, 0b1100'0000, 0b1010'0000);
+    CHECK(xorM.v[1] == 0b0110'0000);
+    CHECK(xorM.v[0xF] == 0);
+}
+
+TEST_CASE("8XY4 adds with VF = carry") {
+    auto noCarry = runAlu(0x8124, 200, 55);
+    CHECK(noCarry.v[1] == 255);
+    CHECK(noCarry.v[0xF] == 0);
+    auto carry = runAlu(0x8124, 200, 56);
+    CHECK(carry.v[1] == 0);
+    CHECK(carry.v[0xF] == 1);
+}
+
+TEST_CASE("8XY5 subtracts VY from VX with VF = not borrow") {
+    auto noBorrow = runAlu(0x8125, 10, 10);
+    CHECK(noBorrow.v[1] == 0);
+    CHECK(noBorrow.v[0xF] == 1);  // equal counts as no borrow
+    auto borrow = runAlu(0x8125, 10, 11);
+    CHECK(borrow.v[1] == 255);
+    CHECK(borrow.v[0xF] == 0);
+}
+
+TEST_CASE("8XY7 sets VX = VY - VX with VF = not borrow") {
+    auto noBorrow = runAlu(0x8127, 3, 10);
+    CHECK(noBorrow.v[1] == 7);
+    CHECK(noBorrow.v[0xF] == 1);
+    auto borrow = runAlu(0x8127, 10, 3);
+    CHECK(borrow.v[1] == 249);
+    CHECK(borrow.v[0xF] == 0);
+}
+
+TEST_CASE("8XY6 shifts VY right into VX, VF = bit shifted out (COSMAC VIP)") {
+    auto odd = runAlu(0x8126, 0xFF, 0b0000'0101);  // VX's old value is ignored
+    CHECK(odd.v[1] == 0b0000'0010);
+    CHECK(odd.v[0xF] == 1);
+    auto even = runAlu(0x8126, 0, 0b0000'0100);
+    CHECK(even.v[1] == 0b0000'0010);
+    CHECK(even.v[0xF] == 0);
+}
+
+TEST_CASE("8XYE shifts VY left into VX, VF = bit shifted out (COSMAC VIP)") {
+    auto high = runAlu(0x812E, 0, 0b1000'0001);
+    CHECK(high.v[1] == 0b0000'0010);
+    CHECK(high.v[0xF] == 1);
+    auto low = runAlu(0x812E, 0xFF, 0b0100'0000);
+    CHECK(low.v[1] == 0b1000'0000);
+    CHECK(low.v[0xF] == 0);
+}
+
+TEST_CASE("with VF as the target, the flag wins over the result") {
+    auto add = machineWith({0x6FC8, 0x6264, 0x8F24});  // VF = 200, V2 = 100, VF += V2
+    for (int n = 0; n < 3; ++n) add.step();
+    CHECK(add.v[0xF] == 1);  // carry, not the sum (44)
+    auto sub = machineWith({0x6F05, 0x6203, 0x8F25});  // VF = 5 - 3
+    for (int n = 0; n < 3; ++n) sub.step();
+    CHECK(sub.v[0xF] == 1);  // no borrow, not the difference (2)
+}
+
+TEST_CASE("an unused 8XY_ variant is reported as unknown") {
+    auto m = machineWith({0x8128});
+    CHECK(m.step() == StepResult::UnknownOpcode);
+}
+
+TEST_CASE("FX1E adds VX to I and leaves VF alone") {
+    auto m = machineWith({0xA300, 0x6310, 0x6F09, 0xF31E});
+    for (int n = 0; n < 4; ++n) m.step();
+    CHECK(m.i == 0x310);
+    CHECK(m.v[0xF] == 9);
+}
+
+TEST_CASE("FX33 stores VX as hundreds, tens, ones at I") {
+    auto m = machineWith({0xA300, 0x65FE, 0xF533});  // 254
+    for (int n = 0; n < 3; ++n) m.step();
+    CHECK(m.memory[0x300] == 2);
+    CHECK(m.memory[0x301] == 5);
+    CHECK(m.memory[0x302] == 4);
+    CHECK(m.i == 0x300);  // I is not moved
+}
+
+TEST_CASE("FX55 stores V0..VX and FX65 loads them; both leave I at I + X + 1 (COSMAC VIP)") {
+    auto m = machineWith({0x600A, 0x610B, 0x620C, 0x630D, 0xA300, 0xF255});
+    for (int n = 0; n < 6; ++n) m.step();
+    CHECK(m.memory[0x300] == 0x0A);
+    CHECK(m.memory[0x301] == 0x0B);
+    CHECK(m.memory[0x302] == 0x0C);
+    CHECK(m.memory[0x303] == 0x00);  // V3 not stored
+    CHECK(m.i == 0x303);
+
+    auto load = machineWith({0x63EE, 0xA400, 0xF265});
+    load.memory[0x400] = 1;
+    load.memory[0x401] = 2;
+    load.memory[0x402] = 3;
+    for (int n = 0; n < 3; ++n) load.step();
+    CHECK(load.v[0] == 1);
+    CHECK(load.v[1] == 2);
+    CHECK(load.v[2] == 3);
+    CHECK(load.v[3] == 0xEE);  // V3 not loaded
+    CHECK(load.i == 0x403);
+}
+
 TEST_CASE("FX15 sets the delay timer, FX07 reads it, and it counts down at each tick") {
     auto m = machineWith({0x6403, 0xF415, 0xF707});
     for (int n = 0; n < 3; ++n) m.step();

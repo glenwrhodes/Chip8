@@ -38,7 +38,60 @@ Box litBox(const Chip8& m) {
     return box;
 }
 
+// Reads the counter's three digit cells by matching them against the font.
+// Returns -1 for a blank screen and -2 if the screen isn't exactly a 3-digit
+// number (a half-drawn digit, or stray pixels anywhere else).
+int readCounter(const Chip8& m) {
+    if (litPixels(m) == 0) return -1;
+    Chip8 expected;  // draw the candidate number on a clean machine and compare whole screens
+    int value = 0;
+    for (int d = 0; d < 3; ++d) {
+        const int x0 = chip8::kCounterX + d * chip8::kCounterDigitSpacing;
+        int digit = -1;
+        for (int g = 0; g < 10 && digit < 0; ++g) {
+            bool same = true;
+            for (int row = 0; row < 5 && same; ++row) {
+                const std::uint8_t bits = m.memory[chip8::kFontStart + g * 5 + row];
+                for (int col = 0; col < 4 && same; ++col) {
+                    same = m.pixel(x0 + col, chip8::kCounterY + row) == ((bits & (0x80 >> col)) != 0);
+                }
+            }
+            if (same) digit = g;
+        }
+        if (digit < 0) return -2;
+        value = value * 10 + digit;
+        for (int row = 0; row < 5; ++row) {
+            const std::uint8_t bits = m.memory[chip8::kFontStart + digit * 5 + row];
+            for (int col = 0; col < 4; ++col) {
+                if (bits & (0x80 >> col)) expected.display[(chip8::kCounterY + row) * chip8::kDisplayWidth + x0 + col] = 1;
+            }
+        }
+    }
+    return expected.display == m.display ? value : -2;
+}
+
 }  // namespace
+
+TEST_CASE("counter shows 000, 001, 002 ... one per second, never half-drawn, wrapping after 255") {
+    Chip8 m;
+    REQUIRE(m.loadProgram(chip8::kCounterDemo));
+
+    int firstShown = -1;
+    for (int f = 0; f < 260 * 60; ++f) {  // a bit over 4 minutes, past the wrap at 256
+        REQUIRE(m.runFrame() == StepResult::Ok);
+        const int shown = readCounter(m);
+        REQUIRE(shown != -2);
+        if (shown == -1) {
+            REQUIRE(firstShown < 0);  // blank only before the first number
+            continue;
+        }
+        if (firstShown < 0) firstShown = f;
+        const int expected = ((f - firstShown) / chip8::kCounterFramesPerCount) % 256;
+        REQUIRE(shown == expected);
+    }
+    // The first number appears on the frame the start-up wait ends.
+    CHECK(firstShown == chip8::kCounterFirstWait);
+}
 
 TEST_CASE("digits draws 1 2 3 and then loops in place") {
     Chip8 m;

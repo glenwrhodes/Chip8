@@ -102,14 +102,97 @@ inline constexpr std::array<std::uint8_t, 94> kBounceDemo = {
     0x60,        // 25D: .XX.
 };
 
+// "counter": counts up by one every second and shows it in decimal, 000 to
+// 255 (then wraps to 000), with the font digits at x = 24, 30, 36, y = 13.
+//
+// Redrawing three digits by erasing and drawing each one takes a whole frame,
+// so a captured frame could show a half-updated number. Instead, while waiting
+// out the second, the program prepares a "change" sprite per digit: the rows
+// currently on screen XOR the rows of the new glyph. When the second is up,
+// drawing those three sprites (6 instructions, early in a frame) turns the old
+// number into the new one in one go; a digit that didn't change has an empty
+// change sprite.
+//   VE = the count   VA = digit index 0..2   VB = 5 * digit index
+//   V0..V9 = scratch (glyph rows), then x, y for drawing
+inline constexpr std::uint8_t kCounterFramesPerCount = 60;
+inline constexpr std::uint8_t kCounterFirstWait = 12;  // longer than preparing the first number takes
+inline constexpr std::uint8_t kCounterX = 24;
+inline constexpr std::uint8_t kCounterY = 13;
+inline constexpr int kCounterDigitSpacing = 6;
+
+inline constexpr std::array<std::uint8_t, 139> kCounterDemo = {
+    0x00, 0xE0,  // 200: CLS
+    0x6E, 0x00,  // 202: VE = 0           the count
+    0x65, kCounterFirstWait,  // 204: V5 = first wait
+    0xF5, 0x15,  // 206: delay timer = V5  so the first number also appears on a frame start
+    // prepare: work out the change sprites for the number in VE
+    0xA2, 0x6A,  // 208: I = NEW
+    0xFE, 0x33,  // 20A: NEW[0..2] = hundreds, tens, ones of VE
+    0x6A, 0x00,  // 20C: VA = 0           digit index
+    0x6B, 0x00,  // 20E: VB = 0           offset of this digit's 5 rows
+    // digitLoop:
+    0xA2, 0x6D,  // 210: I = SHOWN
+    0xFB, 0x1E,  // 212: I += VB
+    0xF4, 0x65,  // 214: V0..V4 = rows on screen now
+    0x85, 0x00,  // 216: V5 = V0
+    0x86, 0x10,  // 218: V6 = V1
+    0x87, 0x20,  // 21A: V7 = V2
+    0x88, 0x30,  // 21C: V8 = V3
+    0x89, 0x40,  // 21E: V9 = V4
+    0xA2, 0x6A,  // 220: I = NEW
+    0xFA, 0x1E,  // 222: I += VA
+    0xF0, 0x65,  // 224: V0 = new digit
+    0xF0, 0x29,  // 226: I = glyph(V0)
+    0xF4, 0x65,  // 228: V0..V4 = new glyph rows
+    0xA2, 0x6D,  // 22A: I = SHOWN
+    0xFB, 0x1E,  // 22C: I += VB
+    0xF4, 0x55,  // 22E: SHOWN rows = new glyph rows
+    0x80, 0x53,  // 230: V0 ^= V5
+    0x81, 0x63,  // 232: V1 ^= V6
+    0x82, 0x73,  // 234: V2 ^= V7
+    0x83, 0x83,  // 236: V3 ^= V8
+    0x84, 0x93,  // 238: V4 ^= V9      V0..V4 = change rows
+    0xA2, 0x7C,  // 23A: I = CHANGE
+    0xFB, 0x1E,  // 23C: I += VB
+    0xF4, 0x55,  // 23E: CHANGE rows = V0..V4
+    0x7A, 0x01,  // 240: VA += 1
+    0x7B, 0x05,  // 242: VB += 5
+    0x3A, 0x03,  // 244: skip next if VA == 3
+    0x12, 0x10,  // 246: jump digitLoop
+    0x60, kCounterX,  // 248: V0 = x of the hundreds digit
+    0x61, kCounterX + kCounterDigitSpacing,  // 24A: V1 = x of tens
+    0x62, kCounterX + 2 * kCounterDigitSpacing,  // 24C: V2 = x of ones
+    0x63, kCounterY,  // 24E: V3 = y
+    // wait: spin until the delay timer reaches 0
+    0xF5, 0x07,  // 250: V5 = delay timer
+    0x35, 0x00,  // 252: skip next if V5 == 0
+    0x12, 0x50,  // 254: jump wait
+    // show: apply the three change sprites, back to back
+    0xA2, 0x7C,  // 256: I = CHANGE + 0
+    0xD0, 0x35,  // 258: draw at (V0, V3)
+    0xA2, 0x81,  // 25A: I = CHANGE + 5
+    0xD1, 0x35,  // 25C: draw at (V1, V3)
+    0xA2, 0x86,  // 25E: I = CHANGE + 10
+    0xD2, 0x35,  // 260: draw at (V2, V3)
+    0x65, kCounterFramesPerCount,  // 262: V5 = 60
+    0xF5, 0x15,  // 264: delay timer = V5    time the next count from now
+    0x7E, 0x01,  // 266: VE += 1
+    0x12, 0x08,  // 268: jump prepare
+    // data
+    0, 0, 0,     // 26A: NEW      3 decimal digits
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // 26D: SHOWN   5 rows per digit as on screen (blank at start)
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // 27C: CHANGE  5 rows per digit to XOR onto the screen
+};
+
 struct Demo {
     std::string_view name;
     std::span<const std::uint8_t> program;
 };
 
-inline constexpr std::array<Demo, 2> kDemos = {{
+inline constexpr std::array<Demo, 3> kDemos = {{
     {"digits", kDigitsDemo},
     {"bounce", kBounceDemo},
+    {"counter", kCounterDemo},
 }};
 
 }  // namespace chip8

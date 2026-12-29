@@ -58,6 +58,7 @@ public:
     std::uint16_t lastOpcode = 0;
 
 private:
+    bool executeAlu(int x, int y, int n);
     void drawSprite(int vx, int vy, int rows);
 };
 

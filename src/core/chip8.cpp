@@ -122,10 +122,7 @@ StepResult Chip8::step() {
             v[x] = static_cast<std::uint8_t>(v[x] + nn);
             return StepResult::Ok;
         case 0x8:
-            if (n == 0x0) {  // 8XY0: VX = VY
-                v[x] = v[y];
-                return StepResult::Ok;
-            }
+            if (executeAlu(x, y, n)) return StepResult::Ok;
             break;
         case 0xA:  // ANNN: I = NNN
             i = nnn;
@@ -141,8 +138,24 @@ StepResult Chip8::step() {
                 case 0x15:  // FX15: delay timer = VX
                     delayTimer = v[x];
                     return StepResult::Ok;
+                case 0x1E:  // FX1E: I += VX (VF is not touched)
+                    i = static_cast<std::uint16_t>(i + v[x]);
+                    return StepResult::Ok;
                 case 0x29:  // FX29: I = address of the font glyph for the low nibble of VX
                     i = static_cast<std::uint16_t>(kFontStart + (v[x] & 0xF) * kFontGlyphBytes);
+                    return StepResult::Ok;
+                case 0x33:  // FX33: store VX as three decimal digits at I, I+1, I+2 (I unchanged)
+                    memory[i & kAddressMask] = static_cast<std::uint8_t>(v[x] / 100);
+                    memory[(i + 1) & kAddressMask] = static_cast<std::uint8_t>(v[x] / 10 % 10);
+                    memory[(i + 2) & kAddressMask] = static_cast<std::uint8_t>(v[x] % 10);
+                    return StepResult::Ok;
+                case 0x55:  // FX55: store V0..VX at I; on the COSMAC VIP, I ends up at I + X + 1
+                    for (int r = 0; r <= x; ++r) memory[(i + r) & kAddressMask] = v[r];
+                    i = static_cast<std::uint16_t>(i + x + 1);
+                    return StepResult::Ok;
+                case 0x65:  // FX65: load V0..VX from I; I ends up at I + X + 1, as FX55
+                    for (int r = 0; r <= x; ++r) v[r] = memory[(i + r) & kAddressMask];
+                    i = static_cast<std::uint16_t>(i + x + 1);
                     return StepResult::Ok;
                 default:
                     break;
@@ -152,6 +165,53 @@ StepResult Chip8::step() {
             break;
     }
     return StepResult::UnknownOpcode;
+}
+
+// 8XYN: register-to-register arithmetic and logic, with VF as on the original
+// COSMAC VIP. The flag is computed from the inputs and written last, so when
+// X is F the flag wins over the result.
+bool Chip8::executeAlu(int x, int y, int n) {
+    const std::uint8_t vx = v[x];
+    const std::uint8_t vy = v[y];
+    switch (n) {
+        case 0x0:  // 8XY0: VX = VY
+            v[x] = vy;
+            return true;
+        case 0x1:  // 8XY1: VX |= VY, VF = 0
+            v[x] = vx | vy;
+            v[0xF] = 0;
+            return true;
+        case 0x2:  // 8XY2: VX &= VY, VF = 0
+            v[x] = vx & vy;
+            v[0xF] = 0;
+            return true;
+        case 0x3:  // 8XY3: VX ^= VY, VF = 0
+            v[x] = vx ^ vy;
+            v[0xF] = 0;
+            return true;
+        case 0x4:  // 8XY4: VX += VY, VF = 1 on carry
+            v[x] = static_cast<std::uint8_t>(vx + vy);
+            v[0xF] = (vx + vy > 0xFF) ? 1 : 0;
+            return true;
+        case 0x5:  // 8XY5: VX -= VY, VF = 1 if there was no borrow (VX >= VY)
+            v[x] = static_cast<std::uint8_t>(vx - vy);
+            v[0xF] = (vx >= vy) ? 1 : 0;
+            return true;
+        case 0x6:  // 8XY6: VX = VY >> 1, VF = the bit shifted out
+            v[x] = static_cast<std::uint8_t>(vy >> 1);
+            v[0xF] = vy & 1;
+            return true;
+        case 0x7:  // 8XY7: VX = VY - VX, VF = 1 if there was no borrow (VY >= VX)
+            v[x] = static_cast<std::uint8_t>(vy - vx);
+            v[0xF] = (vy >= vx) ? 1 : 0;
+            return true;
+        case 0xE:  // 8XYE: VX = VY << 1, VF = the bit shifted out
+            v[x] = static_cast<std::uint8_t>(vy << 1);
+            v[0xF] = vy >> 7;
+            return true;
+        default:
+            return false;
+    }
 }
 
 // The start position wraps around the screen; the sprite itself is clipped at
