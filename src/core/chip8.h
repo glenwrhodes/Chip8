@@ -25,6 +25,27 @@ enum class StepResult { Ok, UnknownOpcode, StackOverflow, StackUnderflow };
 
 const char* describe(StepResult result);
 
+// Places where CHIP-8 interpreters disagree. The defaults are the original
+// COSMAC VIP; games written in Octo usually expect Quirks::octo().
+struct Quirks {
+    bool logicResetsVF = true;      // 8XY1/2/3 set VF = 0 afterwards
+    bool shiftUsesVY = true;        // 8XY6/8XYE shift VY into VX (false: shift VX in place)
+    bool loadStoreMovesI = true;    // FX55/FX65 leave I at I + X + 1 (false: I unchanged)
+    bool clipSprites = true;        // sprites are cut off at the screen edges (false: they wrap)
+    bool jumpUsesVX = false;        // BNNN jumps to NNN + VX, X = N's top nibble (false: NNN + V0)
+    bool displayWait = false;       // DXYN waits for the next frame, as the VIP waited for vblank
+
+    static Quirks vip() { return {}; }
+    // Octo's defaults: VF kept by logic ops, sprites wrap; otherwise as the VIP.
+    static Quirks octo() {
+        Quirks q;
+        q.logicResetsVF = false;
+        q.clipSprites = false;
+        return q;
+    }
+    bool operator==(const Quirks&) const = default;
+};
+
 class Chip8 {
 public:
     Chip8();
@@ -52,7 +73,13 @@ public:
 
     // One 60 Hz frame: runs `instructions` instructions, then ticks the timers.
     // Stops at the first error and returns it (the timers are not ticked then).
-    StepResult runFrame(int instructions = kInstructionsPerFrame);
+    // With quirks.displayWait, a sprite draw ends the frame's instructions early.
+    StepResult runFrame(int instructions);
+    StepResult runFrame() { return runFrame(instructionsPerFrame); }
+
+    // Settings; they can be changed at any time and reset() keeps them.
+    Quirks quirks;
+    int instructionsPerFrame = kInstructionsPerFrame;  // emulation speed
 
     bool pixel(int x, int y) const { return display[y * kDisplayWidth + x] != 0; }
 
@@ -75,9 +102,10 @@ private:
     StepResult waitForKey(int x);
     std::uint8_t nextRandom();
 
+    void drawSprite(int vx, int vy, int rows);
+
     std::uint32_t seed_ = kDefaultSeed;
     std::uint32_t rngState_ = kDefaultSeed;
-    void drawSprite(int vx, int vy, int rows);
 };
 
 }  // namespace chip8

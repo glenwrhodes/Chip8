@@ -1,0 +1,30 @@
+# Cave Explorer: the intro, then a walk across three screens of the overworld.
+# Keys: 5 north, 7 west, 8 south, 9 east (one tile per key press).
+#   chip8 roms/caveexplorer.ch8 --input scripts/caveexplorer.txt --frames frames
+frame 650: press 6 for 6     # title picture: any key
+frame 840: press 5 for 4     # north onto the long corridor
+frame 864: press 7 for 4     # west along it
+frame 876: press 7 for 4
+frame 888: press 7 for 4
+frame 900: press 7 for 4
+frame 912: press 7 for 4
+frame 936: press 5 for 4     # north to the upper corridor
+frame 948: press 5 for 4
+frame 972: press 7 for 4     # west
+frame 984: press 7 for 4
+frame 996: press 7 for 4
+frame 1008: press 7 for 4
+frame 1032: press 5 for 4     # north, off the top edge: the cave wraps round to the bottom
+frame 1044: press 5 for 4
+frame 1068: press 5 for 4     # north again
+frame 1080: press 5 for 4
+frame 1104: press 7 for 4     # west, off the left edge: wraps round to the right
+frame 1116: press 7 for 4
+frame 1140: press 9 for 4     # east, off the right edge: the next screen
+frame 1314: press 9 for 4     # east along the passage
+frame 1326: press 9 for 4
+frame 1338: press 9 for 4
+frame 1362: press 8 for 4     # south, off the bottom edge: a third screen
+frame 1374: press 8 for 4
+frame 1386: press 8 for 4
+frame 1560: end     # the third screen has drawn

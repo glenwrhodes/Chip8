@@ -41,7 +41,7 @@ endfunction()
 embed_program(selftest ${CMAKE_CURRENT_SOURCE_DIR}/programs/selftest.asm)
 
 # Emulator core: no SDL, no I/O.
-add_library(chip8_core STATIC src/core/chip8.cpp src/core/input_script.cpp)
+add_library(chip8_core STATIC src/core/chip8.cpp src/core/input_script.cpp src/core/settings.cpp)
 target_include_directories(chip8_core PUBLIC src ${CHIP8_GENERATED})
 target_compile_options(chip8_core PRIVATE ${CHIP8_WARNINGS})
 
@@ -78,9 +78,10 @@ if(CHIP8_BUILD_TESTS)
     enable_testing()
     add_executable(chip8_tests tests/test_main.cpp tests/test_core.cpp tests/test_demos.cpp tests/test_input.cpp
                                tests/test_png.cpp tests/test_assembler.cpp tests/test_selftest.cpp
-                               tests/test_frontend.cpp)
+                               tests/test_frontend.cpp tests/test_quirks.cpp tests/test_games.cpp)
     target_include_directories(chip8_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(chip8_tests PRIVATE chip8_gfx chip8_asm chip8_frontend)
     target_compile_options(chip8_tests PRIVATE ${CHIP8_WARNINGS})
+    target_compile_definitions(chip8_tests PRIVATE CHIP8_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME chip8_tests COMMAND chip8_tests)
 endif()

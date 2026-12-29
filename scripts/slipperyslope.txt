@@ -1,0 +1,36 @@
+# Slippery Slope: starts the game, then solves levels 1-3 (found by a solver
+# that follows the game's own sliding rules). Keys: 5 up, 7 left, 8 down, 9 right.
+#   chip8 roms/slipperyslope.ch8 --input scripts/slipperyslope.txt --frames frames
+frame 60: press 9 for 5     # title screen: skate right into the goal
+frame 130: press 6 for 5     # level 1 card: any key to start
+frame 200: press 7 for 5     # level 1: slide 4 tile(s)
+frame 245: press 8 for 5     # level 1: slide 5 tile(s)
+frame 295: press 7 for 5     # level 1: slide 2 tile(s)
+frame 330: press 5 for 5     # level 1: slide 3 tile(s)
+frame 370: press 9 for 5     # level 1: slide 7 tile(s)
+frame 430: press 5 for 5     # level 1: slide 4 tile(s)
+frame 475: press 9 for 5     # level 1: slide 3 tile(s)
+frame 515: press 8 for 5     # level 1: slide 5 tile(s)
+frame 565: press 9 for 5     # level 1: slide 2 tile(s)
+frame 600: press 5 for 5     # level 1: slide 4 tile(s)
+frame 645: press 9 for 5     # level 1: slide 2 tile(s)
+frame 680: press 8 for 5     # level 1: slide 2 tile(s)
+frame 755: press 6 for 5     # level 2 card: any key to start
+frame 825: press 5 for 5     # level 2: slide 3 tile(s)
+frame 865: press 9 for 5     # level 2: slide 11 tile(s)
+frame 945: press 5 for 5     # level 2: slide 3 tile(s)
+frame 985: press 7 for 5     # level 2: slide 2 tile(s)
+frame 1020: press 8 for 5     # level 2: slide 5 tile(s)
+frame 1070: press 7 for 5     # level 2: slide 2 tile(s)
+frame 1105: press 5 for 5     # level 2: slide 4 tile(s)
+frame 1150: press 7 for 5     # level 2: slide 3 tile(s)
+frame 1190: press 8 for 5     # level 2: slide 4 tile(s)
+frame 1235: press 7 for 5     # level 2: slide 3 tile(s)
+frame 1275: press 5 for 5     # level 2: slide 4 tile(s)
+frame 1360: press 6 for 5     # level 3 card: any key to start
+frame 1430: press 9 for 5     # level 3: slide 5 tile(s)
+frame 1480: press 9 for 5     # level 3: slide 2 tile(s)
+frame 1515: press 8 for 5     # level 3: slide 5 tile(s)
+frame 1565: press 7 for 5     # level 3: slide 2 tile(s)
+frame 1600: press 5 for 5     # level 3: slide 7 tile(s)
+frame 1760: end     # the LEVEL 4 card

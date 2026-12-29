@@ -41,6 +41,7 @@ bool parseKey(std::string_view word, int& out) {
 
 bool parseInputScript(std::string_view text, InputScript& script, std::string& error) {
     script.events.clear();
+    script.endFrame = -1;
     int lineNumber = 0;
     std::size_t pos = 0;
     while (pos <= text.size()) {
@@ -60,8 +61,12 @@ bool parseInputScript(std::string_view text, InputScript& script, std::string& e
         };
 
         int frame = 0, key = 0;
+        if (w.size() == 3 && w[0] == "frame" && parseNumber(w[1], frame) && w[2] == "end") {
+            script.endFrame = std::max(script.endFrame, frame);
+            continue;
+        }
         if (w.size() < 4 || w[0] != "frame" || !parseNumber(w[1], frame)) {
-            return fail("expected 'frame N: press|hold|release KEY'");
+            return fail("expected 'frame N: press|hold|release KEY' or 'frame N: end'");
         }
         if (!parseKey(w[3], key)) return fail("key must be one hex digit 0-9 or A-F");
 

@@ -52,6 +52,7 @@ StepResult Chip8::runFrame(int instructions) {
     for (int n = 0; n < instructions; ++n) {
         const StepResult result = step();
         if (result != StepResult::Ok) return result;
+        if (quirks.displayWait && (lastOpcode & 0xF000) == 0xD000) break;  // wait for the next frame
     }
     tickTimers();
     return StepResult::Ok;
@@ -174,8 +175,8 @@ StepResult Chip8::step() {
         case 0xA:  // ANNN: I = NNN
             i = nnn;
             return StepResult::Ok;
-        case 0xB:  // BNNN: jump to NNN + V0 (COSMAC VIP)
-            pc = (nnn + v[0]) & kAddressMask;
+        case 0xB:  // BNNN: jump to NNN + V0 (COSMAC VIP), or NNN + VX with quirks.jumpUsesVX
+            pc = (nnn + v[quirks.jumpUsesVX ? x : 0]) & kAddressMask;
             return StepResult::Ok;
         case 0xC:  // CXNN: VX = random byte AND NN
             v[x] = nextRandom() & nn;
@@ -219,11 +220,11 @@ StepResult Chip8::step() {
                     return StepResult::Ok;
                 case 0x55:  // FX55: store V0..VX at I; on the COSMAC VIP, I ends up at I + X + 1
                     for (int r = 0; r <= x; ++r) memory[(i + r) & kAddressMask] = v[r];
-                    i = static_cast<std::uint16_t>(i + x + 1);
+                    if (quirks.loadStoreMovesI) i = static_cast<std::uint16_t>(i + x + 1);
                     return StepResult::Ok;
                 case 0x65:  // FX65: load V0..VX from I; I ends up at I + X + 1, as FX55
                     for (int r = 0; r <= x; ++r) v[r] = memory[(i + r) & kAddressMask];
-                    i = static_cast<std::uint16_t>(i + x + 1);
+                    if (quirks.loadStoreMovesI) i = static_cast<std::uint16_t>(i + x + 1);
                     return StepResult::Ok;
                 default:
                     break;
@@ -236,26 +237,27 @@ StepResult Chip8::step() {
 }
 
 // 8XYN: register-to-register arithmetic and logic, with VF as on the original
-// COSMAC VIP. The flag is computed from the inputs and written last, so when
-// X is F the flag wins over the result.
+// COSMAC VIP (see Quirks for the variations). The flag is computed from the
+// inputs and written last, so when X is F the flag wins over the result.
 bool Chip8::executeAlu(int x, int y, int n) {
     const std::uint8_t vx = v[x];
     const std::uint8_t vy = v[y];
+    const std::uint8_t shiftIn = quirks.shiftUsesVY ? vy : vx;
     switch (n) {
         case 0x0:  // 8XY0: VX = VY
             v[x] = vy;
             return true;
         case 0x1:  // 8XY1: VX |= VY, VF = 0
             v[x] = vx | vy;
-            v[0xF] = 0;
+            if (quirks.logicResetsVF) v[0xF] = 0;
             return true;
         case 0x2:  // 8XY2: VX &= VY, VF = 0
             v[x] = vx & vy;
-            v[0xF] = 0;
+            if (quirks.logicResetsVF) v[0xF] = 0;
             return true;
         case 0x3:  // 8XY3: VX ^= VY, VF = 0
             v[x] = vx ^ vy;
-            v[0xF] = 0;
+            if (quirks.logicResetsVF) v[0xF] = 0;
             return true;
         case 0x4:  // 8XY4: VX += VY, VF = 1 on carry
             v[x] = static_cast<std::uint8_t>(vx + vy);
@@ -266,16 +268,16 @@ bool Chip8::executeAlu(int x, int y, int n) {
             v[0xF] = (vx >= vy) ? 1 : 0;
             return true;
         case 0x6:  // 8XY6: VX = VY >> 1, VF = the bit shifted out
-            v[x] = static_cast<std::uint8_t>(vy >> 1);
-            v[0xF] = vy & 1;
+            v[x] = static_cast<std::uint8_t>(shiftIn >> 1);
+            v[0xF] = shiftIn & 1;
             return true;
         case 0x7:  // 8XY7: VX = VY - VX, VF = 1 if there was no borrow (VY >= VX)
             v[x] = static_cast<std::uint8_t>(vy - vx);
             v[0xF] = (vy >= vx) ? 1 : 0;
             return true;
         case 0xE:  // 8XYE: VX = VY << 1, VF = the bit shifted out
-            v[x] = static_cast<std::uint8_t>(vy << 1);
-            v[0xF] = vy >> 7;
+            v[x] = static_cast<std::uint8_t>(shiftIn << 1);
+            v[0xF] = shiftIn >> 7;
             return true;
         default:
             return false;
@@ -283,18 +285,26 @@ bool Chip8::executeAlu(int x, int y, int n) {
 }
 
 // The start position wraps around the screen; the sprite itself is clipped at
-// the edges (original COSMAC VIP behaviour). VF = 1 if any lit pixel was erased.
+// the edges (original COSMAC VIP behaviour), or wraps round to the other side
+// with quirks.clipSprites off. VF = 1 if any lit pixel was erased.
 void Chip8::drawSprite(int vx, int vy, int rows) {
     const int x0 = v[vx] % kDisplayWidth;
     const int y0 = v[vy] % kDisplayHeight;
+    const bool clip = quirks.clipSprites;
     v[0xF] = 0;
     for (int row = 0; row < rows; ++row) {
-        const int py = y0 + row;
-        if (py >= kDisplayHeight) break;
+        int py = y0 + row;
+        if (py >= kDisplayHeight) {
+            if (clip) break;
+            py -= kDisplayHeight;
+        }
         const std::uint8_t bits = memory[(i + row) & kAddressMask];
         for (int col = 0; col < 8; ++col) {
-            const int px = x0 + col;
-            if (px >= kDisplayWidth) break;
+            int px = x0 + col;
+            if (px >= kDisplayWidth) {
+                if (clip) break;
+                px -= kDisplayWidth;
+            }
             if ((bits & (0x80 >> col)) == 0) continue;
             std::uint8_t& cell = display[py * kDisplayWidth + px];
             if (cell) v[0xF] = 1;

@@ -8,10 +8,13 @@
 //   frame 200: press 2 for 30   key 2 down for 30 frames
 //   frame 300: hold A           key A down until released
 //   frame 360: release A
+//   frame 900: end              run at least until this frame (headless runs
+//                               last until the script's last frame)
 //
 // Keys are the hex keypad digits 0-9, A-F.
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,9 +33,10 @@ struct KeyEvent {
 
 struct InputScript {
     std::vector<KeyEvent> events;  // sorted by frame, in file order within a frame
+    int endFrame = -1;             // from "frame N: end", or -1
 
-    // Last frame any event happens on, or -1 if there are none.
-    int lastFrame() const { return events.empty() ? -1 : events.back().frame; }
+    // Last frame any event (or the end marker) happens on, or -1 if there are none.
+    int lastFrame() const { return std::max(events.empty() ? -1 : events.back().frame, endFrame); }
 };
 
 // Parses a script. On failure returns false and sets `error` to a message

@@ -35,6 +35,17 @@ TEST_CASE("an input script turns press, hold and release into key events") {
     CHECK(script.lastFrame() == 260);
 }
 
+TEST_CASE("'frame N: end' sets how long a run lasts without adding key events") {
+    InputScript script;
+    std::string error;
+    REQUIRE(parseInputScript("frame 10: press 5\nframe 500: end\n", script, error));
+    CHECK(script.events.size() == 2);
+    CHECK(script.endFrame == 500);
+    CHECK(script.lastFrame() == 500);
+    REQUIRE(parseInputScript("frame 50: end\nframe 90: press 5\n", script, error));
+    CHECK(script.lastFrame() == 98);  // the release at 90 + 8 is later
+}
+
 TEST_CASE("input script errors name the line") {
     InputScript script;
     std::string error;

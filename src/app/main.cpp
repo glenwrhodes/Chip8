@@ -14,6 +14,12 @@
 //   --scale S         pixels per CHIP-8 pixel (default 10)
 //   --mute            window: no sound
 //   --screenshot PNG  window, with --count: save the window's picture when it quits
+//   --quirks P        quirk preset: vip (default) or octo
+//   --quirk Q=on|off  one quirk (see core/settings.h)
+//   --speed N         instructions per frame (default 12)
+//
+// A ROM can carry its settings in a file next to it with the same name and a
+// .cfg extension (game.ch8 -> game.cfg); options on the command line win.
 //
 // Keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V. Esc quits.
 //
@@ -41,6 +47,7 @@
 #include "core/chip8.h"
 #include "core/demo_programs.h"
 #include "core/input_script.h"
+#include "core/settings.h"
 #include "gfx/png.h"
 #include "gfx/screen.h"
 
@@ -61,6 +68,7 @@ struct Options {
     int scale = 10;
     bool mute = false;
     std::string screenshot;
+    std::vector<std::pair<std::string, std::string>> settings;  // from the command line, in order
 
     bool headless() const { return check || !framesDir.empty(); }
 };
@@ -127,6 +135,18 @@ bool parseArgs(int argc, char** argv, Options& opts) {
             opts.mute = true;
         } else if (arg == "--screenshot" && hasValue) {
             opts.screenshot = argv[++a];
+        } else if (arg == "--quirks" && hasValue) {
+            opts.settings.emplace_back("quirks", argv[++a]);
+        } else if (arg == "--speed" && hasValue) {
+            opts.settings.emplace_back("speed", argv[++a]);
+        } else if (arg == "--quirk" && hasValue) {
+            const std::string_view q = argv[++a];
+            const auto eq = q.find('=');
+            if (eq == std::string_view::npos) {
+                std::fprintf(stderr, "error: --quirk wants NAME=on or NAME=off\n");
+                return false;
+            }
+            opts.settings.emplace_back(std::string(q.substr(0, eq)), std::string(q.substr(eq + 1)));
         } else if (!arg.starts_with("--") && opts.romPath.empty()) {
             opts.romPath = argv[a];
         } else {
@@ -168,6 +188,31 @@ bool loadProgram(const Options& opts, Program& program) {
     }
     program.bytes = std::move(assembly.bytes);
     program.symbols = std::move(assembly.symbols);
+    return true;
+}
+
+// Settings: defaults, then the ROM's .cfg file if there is one, then the command line.
+bool loadSettings(const Options& opts, chip8::Settings& settings) {
+    if (!opts.romPath.empty()) {
+        const auto cfg = std::filesystem::path(opts.romPath).replace_extension(".cfg");
+        std::ifstream file(cfg, std::ios::binary);
+        if (file) {
+            std::stringstream buffer;
+            buffer << file.rdbuf();
+            std::string error;
+            if (!chip8::parseSettings(buffer.str(), settings, error)) {
+                std::fprintf(stderr, "error: %s: %s\n", cfg.string().c_str(), error.c_str());
+                return false;
+            }
+        }
+    }
+    for (const auto& [name, value] : opts.settings) {
+        std::string error;
+        if (!chip8::applySetting(name, value, settings, error)) {
+            std::fprintf(stderr, "error: %s\n", error.c_str());
+            return false;
+        }
+    }
     return true;
 }
 
@@ -245,8 +290,8 @@ int runCheck(chip8::Chip8& machine, const Program& program, const chip8::InputSc
     for (int f = 0; f < frames; ++f) {
         if (!runFrame(machine, input, f)) return 1;
     }
-    std::printf("check ok: %d frames, %d instructions, %zu key events, %d pixels lit, PC=%03X\n", frames,
-                frames * kInstructionsPerFrame, script.events.size(), litPixels(machine), machine.pc);
+    std::printf("check ok: %d frames at %d instructions each, %zu key events, %d pixels lit, PC=%03X\n", frames,
+                machine.instructionsPerFrame, script.events.size(), litPixels(machine), machine.pc);
     return reportResults(machine, program) ? 0 : 1;
 }
 
@@ -287,12 +332,18 @@ int main(int argc, char** argv) {
     if (!loadProgram(opts, program)) return 1;
     chip8::InputScript script;
     if (!loadScript(opts, script)) return 2;
+    chip8::Settings settings;
+    if (!loadSettings(opts, settings)) return 2;
+    if (!(settings.quirks == chip8::Quirks::vip()) || settings.speed != chip8::kInstructionsPerFrame) {
+        std::printf("settings: %s\n", chip8::describe(settings).c_str());
+    }
 
     // Headless runs are reproducible; a game in the window gets fresh random numbers.
     if (!opts.headless() && !opts.seedGiven) {
         opts.seed = static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count());
     }
     chip8::Chip8 machine;
+    settings.applyTo(machine);
     machine.seedRandom(opts.seed);
     if (!machine.loadProgram(program.bytes)) {
         std::fprintf(stderr, "error: program is too big for memory\n");
