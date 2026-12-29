@@ -8,6 +8,7 @@
 
 #include "core/chip8.h"
 #include "core/demo_programs.h"
+#include "core/input_script.h"
 
 using chip8::Chip8;
 using chip8::StepResult;
@@ -70,7 +71,98 @@ int readCounter(const Chip8& m) {
     return expected.display == m.display ? value : -2;
 }
 
+// The ship's four arms are the only lit pixels where x + y is odd (trail dots
+// and stars sit where it's even). Finds them and returns the ship's centre,
+// or false if they aren't exactly one whole plus shape.
+bool findShip(const Chip8& m, int& cx, int& cy) {
+    std::vector<std::pair<int, int>> arms;
+    for (int y = 0; y < chip8::kDisplayHeight; ++y) {
+        for (int x = 0; x < chip8::kDisplayWidth; ++x) {
+            if ((x + y) % 2 == 1 && m.pixel(x, y)) arms.emplace_back(x, y);
+        }
+    }
+    if (arms.size() != 4) return false;
+    // In scan order: top arm, left arm, right arm, bottom arm.
+    cx = arms[0].first;
+    cy = arms[0].second + 1;
+    return arms[1] == std::pair(cx - 1, cy) && arms[2] == std::pair(cx + 1, cy) && arms[3] == std::pair(cx, cy + 1);
+}
+
+int countEvenPixels(const Chip8& m) {
+    int count = 0;
+    for (int y = 0; y < chip8::kDisplayHeight; ++y) {
+        for (int x = 0; x < chip8::kDisplayWidth; ++x) count += ((x + y) % 2 == 0 && m.pixel(x, y)) ? 1 : 0;
+    }
+    return count;
+}
+
 }  // namespace
+
+TEST_CASE("ship: flies where the input script steers it, whole in every frame, leaving a trail") {
+    chip8::InputScript script;
+    std::string error;
+    REQUIRE(chip8::parseInputScript("frame 20: press 8\n"    // down
+                                    "frame 44: press 4\n"    // left
+                                    "frame 100: press 2\n",  // up
+                                    script, error));
+    chip8::InputPlayer input(script);
+    Chip8 m;
+    REQUIRE(m.loadProgram(chip8::kShipDemo));
+
+    // Directions taken, in order, with repeats collapsed: 'R', 'D', 'L', 'U'.
+    std::string path;
+    int lastX = -1, lastY = -1, lastMoveFrame = -1;
+    for (int f = 0; f < 140; ++f) {
+        input.apply(f, m);
+        REQUIRE(m.runFrame() == StepResult::Ok);
+        int cx = 0, cy = 0;
+        CAPTURE(f);
+        REQUIRE(findShip(m, cx, cy));
+        if (lastX >= 0 && (cx != lastX || cy != lastY)) {
+            const int dx = cx - lastX, dy = cy - lastY;
+            REQUIRE(std::abs(dx) + std::abs(dy) == 2);  // one step, along one axis
+            const char dir = dx > 0 ? 'R' : dx < 0 ? 'L' : dy > 0 ? 'D' : 'U';
+            if (path.empty() || path.back() != dir) path += dir;
+            // Steady speed: exactly one step every 4 frames.
+            if (lastMoveFrame >= 0) REQUIRE(f - lastMoveFrame == chip8::kShipFramesPerStep);
+            lastMoveFrame = f;
+        } else if (lastMoveFrame >= 0) {
+            REQUIRE(f - lastMoveFrame < chip8::kShipFramesPerStep);
+        }
+        lastX = cx;
+        lastY = cy;
+    }
+    CHECK(path == "RDLU");
+    // Started at the centre of (30, 14); 140 frames is 35 steps, one per 4 frames.
+    // Every step leaves a trail dot, and the star is on screen too.
+    CHECK(countEvenPixels(m) >= 30);
+}
+
+TEST_CASE("ship: flying into the star collects it and a new one appears at a random spot") {
+    Chip8 m;
+    REQUIRE(m.loadProgram(chip8::kShipDemo));
+    for (int f = 0; f < 8; ++f) REQUIRE(m.runFrame() == StepResult::Ok);
+    const int firstStarX = m.v[6], firstStarY = m.v[7];
+    // The star's corners are lit.
+    CHECK(m.pixel(firstStarX, firstStarY));
+
+    // Autopilot: line up x first, then y, by holding one arrow key at a time.
+    int collected = 0;
+    int starX = firstStarX, starY = firstStarY;
+    for (int f = 0; f < 3000 && collected < 3; ++f) {
+        for (int k : {2, 4, 6, 8}) m.setKey(k, false);
+        if (m.v[0] != m.v[6]) m.setKey(m.v[0] < m.v[6] ? 6 : 4, true);
+        else if (m.v[1] != m.v[7]) m.setKey(m.v[1] < m.v[7] ? 8 : 2, true);
+        REQUIRE(m.runFrame() == StepResult::Ok);
+        if (m.v[6] != starX || m.v[7] != starY) {
+            ++collected;
+            starX = m.v[6];
+            starY = m.v[7];
+            CHECK(m.pixel(starX, starY));  // the new star is drawn
+        }
+    }
+    CHECK(collected == 3);
+}
 
 TEST_CASE("counter shows 000, 001, 002 ... one per second, never half-drawn, wrapping after 255") {
     Chip8 m;

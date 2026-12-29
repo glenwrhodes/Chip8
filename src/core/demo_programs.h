@@ -184,15 +184,131 @@ inline constexpr std::array<std::uint8_t, 139> kCounterDemo = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // 27C: CHANGE  5 rows per digit to XOR onto the screen
 };
 
+// "ship": a little plus-shaped ship you steer with 2 (up), 4 (left), 6 (right)
+// and 8 (down). It keeps flying in the last direction, 2 pixels every 4
+// frames, wraps at the edges, and leaves a dotted trail. A star (an X)
+// appears at a random spot; fly into it to collect it and a new one appears
+// somewhere else.
+//
+// Ship and star positions are always even, so the ship's four arms sit on
+// pixels where x + y is odd, and trail dots and star pixels sit where x + y
+// is even: the ship's arms never collide with anything. As in the other demos,
+// the next position is worked out while waiting for the timer. When the wait
+// ends, the timer is restarted first (so every step is exactly 4 frames), then
+// the screen update (erase ship, trail dot, draw ship) runs back to back early
+// in the frame. The trail dot is the ship sprite's top row (a single centre
+// pixel) drawn one row down, so I doesn't have to change during the update.
+//   V0, V1 = ship position (top-left of its 3x3 sprite)   V2, V3 = next position
+//   V4, V5 = direction (0, 2 or -2 per step)              V6, V7 = star position
+//   V8 = timer scratch   V9 = key scratch   VA, VB = masks for x (62) and y (30)
+//   VC = frames per step   VD = row of the old centre, for the trail dot
+inline constexpr std::uint8_t kShipStartX = 30;
+inline constexpr std::uint8_t kShipStartY = 14;
+inline constexpr std::uint8_t kShipFramesPerStep = 4;
+inline constexpr std::uint8_t kShipFirstWait = 6;  // longer than the start-up work takes
+
+inline constexpr std::array<std::uint8_t, 162> kShipDemo = {
+    0x00, 0xE0,  // 200: CLS
+    0x60, kShipStartX,  // 202: V0 = start x
+    0x61, kShipStartY,  // 204: V1 = start y
+    0x64, 0x02,  // 206: V4 = 2           flying right
+    0x65, 0x00,  // 208: V5 = 0
+    0x6A, 0x3E,  // 20A: VA = 62          x wraps within 0..62 (even)
+    0x6B, 0x1E,  // 20C: VB = 30          y wraps within 0..30 (even)
+    0x6C, kShipFramesPerStep,  // 20E: VC = frames per step
+    0xA2, 0x9C,  // 210: I = SHIP
+    0xD0, 0x13,  // 212: draw ship at (V0, V1)
+    0x22, 0x6A,  // 214: call placeStar
+    0x68, kShipFirstWait,  // 216: V8 = first wait
+    0xF8, 0x15,  // 218: delay timer = V8  so the first step also starts on a frame
+    // loop: read the keys
+    0x69, 0x02,  // 21A: V9 = 2
+    0xE9, 0xA1,  // 21C: skip next if key V9 is up
+    0x22, 0x84,  // 21E: call goUp
+    0x69, 0x04,  // 220: V9 = 4
+    0xE9, 0xA1,  // 222: skip next if key V9 is up
+    0x22, 0x8A,  // 224: call goLeft
+    0x69, 0x06,  // 226: V9 = 6
+    0xE9, 0xA1,  // 228: skip next if key V9 is up
+    0x22, 0x90,  // 22A: call goRight
+    0x69, 0x08,  // 22C: V9 = 8
+    0xE9, 0xA1,  // 22E: skip next if key V9 is up
+    0x22, 0x96,  // 230: call goDown
+    // next position, wrapped
+    0x82, 0x00,  // 232: V2 = V0
+    0x82, 0x44,  // 234: V2 += V4
+    0x82, 0xA2,  // 236: V2 &= VA
+    0x83, 0x10,  // 238: V3 = V1
+    0x83, 0x54,  // 23A: V3 += V5
+    0x83, 0xB2,  // 23C: V3 &= VB
+    0x8D, 0x10,  // 23E: VD = V1
+    0x7D, 0x01,  // 240: VD += 1          row of the old centre
+    0xA2, 0x9C,  // 242: I = SHIP
+    // wait: spin until the delay timer reaches 0
+    0xF8, 0x07,  // 244: V8 = delay timer
+    0x38, 0x00,  // 246: skip next if V8 == 0
+    0x12, 0x44,  // 248: jump wait
+    // screen update, back to back
+    0xFC, 0x15,  // 24A: delay timer = VC   time the next step from now
+    0xD0, 0x13,  // 24C: erase ship at the old position
+    0xD0, 0xD1,  // 24E: trail dot: the sprite's top row (.X.) at the old centre
+    0x4F, 0x01,  // 250: skip next if VF != 1
+    0xD0, 0xD1,  // 252: a dot was already there and got erased: draw it back
+    0xD2, 0x33,  // 254: draw ship at the new position
+    0x80, 0x20,  // 256: V0 = V2
+    0x81, 0x30,  // 258: V1 = V3
+    // reached the star?
+    0x50, 0x60,  // 25A: skip next if V0 == V6
+    0x12, 0x1A,  // 25C: jump loop
+    0x51, 0x70,  // 25E: skip next if V1 == V7
+    0x12, 0x1A,  // 260: jump loop
+    0xA2, 0x9F,  // 262: I = STAR
+    0xD6, 0x73,  // 264: erase the collected star
+    0x22, 0x6A,  // 266: call placeStar
+    0x12, 0x1A,  // 268: jump loop
+    // placeStar: draw a star at a random empty spot, clear of the right and bottom edges
+    0xC6, 0x3E,  // 26A: V6 = random & 62
+    0xC7, 0x1E,  // 26C: V7 = random & 30
+    0x46, 0x3E,  // 26E: skip next if V6 != 62
+    0x12, 0x6A,  // 270: jump placeStar  (it would be cut off at the right edge)
+    0x47, 0x1E,  // 272: skip next if V7 != 30
+    0x12, 0x6A,  // 274: jump placeStar  (cut off at the bottom)
+    0xA2, 0x9F,  // 276: I = STAR
+    0xD6, 0x73,  // 278: draw star
+    0x3F, 0x00,  // 27A: skip next if VF == 0  (it landed on empty space)
+    0x12, 0x80,  // 27C: jump clash
+    0x00, 0xEE,  // 27E: return
+    // clash: it overlapped the trail or the ship; take it back and try again
+    0xD6, 0x73,  // 280: erase star
+    0x12, 0x6A,  // 282: jump placeStar
+    // direction setters
+    0x64, 0x00,  // 284: goUp:    V4 = 0
+    0x65, 0xFE,  // 286:          V5 = -2
+    0x00, 0xEE,  // 288:          return
+    0x64, 0xFE,  // 28A: goLeft:  V4 = -2
+    0x65, 0x00,  // 28C:          V5 = 0
+    0x00, 0xEE,  // 28E:          return
+    0x64, 0x02,  // 290: goRight: V4 = 2
+    0x65, 0x00,  // 292:          V5 = 0
+    0x00, 0xEE,  // 294:          return
+    0x64, 0x00,  // 296: goDown:  V4 = 0
+    0x65, 0x02,  // 298:          V5 = 2
+    0x00, 0xEE,  // 29A:          return
+    // sprites
+    0x40, 0xE0, 0x40,  // 29C: SHIP  .X. / XXX / .X.
+    0xA0, 0x40, 0xA0,  // 29F: STAR  X.X / .X. / X.X
+};
+
 struct Demo {
     std::string_view name;
     std::span<const std::uint8_t> program;
 };
 
-inline constexpr std::array<Demo, 3> kDemos = {{
+inline constexpr std::array<Demo, 4> kDemos = {{
     {"digits", kDigitsDemo},
     {"bounce", kBounceDemo},
     {"counter", kCounterDemo},
+    {"ship", kShipDemo},
 }};
 
 }  // namespace chip8

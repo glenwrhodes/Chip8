@@ -1,0 +1,22 @@
+# Flies the "ship" demo in a square spiral outward from the middle, and
+# through the first star on the way (with the default seed it's at (24, 2)).
+#   chip8 --demo ship --input scripts/ship_spiral.txt --frames frames --count 480
+#
+# Keys: 2 up, 4 left, 6 right, 8 down. The ship starts flying right and takes
+# one 2-pixel step every 4 frames; step n happens on frame 4 + 4n, and the
+# keys are read on that same frame. So pressing at frame 4n makes step n the
+# first step in the new direction. Legs are 2, 2, 4, 4, 6, 6, ... steps long,
+# which keeps the rings 4 pixels apart.
+
+frame 12:  press 8    # down   (steps 3-4)
+frame 20:  press 4    # left   (steps 5-8)
+frame 36:  press 2    # up     (steps 9-12)
+frame 52:  press 6    # right  (steps 13-18)
+frame 76:  press 8    # down   (steps 19-24)
+frame 100: press 4    # left   (steps 25-32)
+frame 132: press 2    # up     (steps 33-40)
+frame 164: press 6    # right  (steps 41-50)
+frame 204: press 8    # down   (steps 51-60)
+frame 244: press 4    # left   (steps 61-72)
+frame 292: press 2    # up     (steps 73-84)
+frame 340: press 6    # right along the top, through the star, then wrapping round

@@ -68,7 +68,45 @@ void Chip8::reset() {
     delayTimer = 0;
     soundTimer = 0;
     lastOpcode = 0;
+    keys.fill(false);
+    waitingKey = -1;
+    rngState_ = seed_;
     std::copy(kFont.begin(), kFont.end(), memory.begin() + kFontStart);
+}
+
+void Chip8::seedRandom(std::uint32_t seed) {
+    seed_ = seed != 0 ? seed : kDefaultSeed;
+    rngState_ = seed_;
+}
+
+void Chip8::setKey(int key, bool down) { keys[key & 0xF] = down; }
+
+// xorshift32: small, fast and the same on every platform.
+std::uint8_t Chip8::nextRandom() {
+    rngState_ ^= rngState_ << 13;
+    rngState_ ^= rngState_ >> 17;
+    rngState_ ^= rngState_ << 5;
+    return static_cast<std::uint8_t>(rngState_ >> 24);
+}
+
+// FX0A, as on the COSMAC VIP: wait for a key to go down and then come back
+// up, then store it in VX. Until then the instruction repeats (the timers
+// keep running).
+StepResult Chip8::waitForKey(int x) {
+    if (waitingKey < 0) {
+        for (int k = 0; k < kKeyCount; ++k) {
+            if (keys[k]) {
+                waitingKey = k;
+                break;
+            }
+        }
+    } else if (!keys[waitingKey]) {
+        v[x] = static_cast<std::uint8_t>(waitingKey);
+        waitingKey = -1;
+        return StepResult::Ok;
+    }
+    pc = (pc - 2) & kAddressMask;  // run FX0A again
+    return StepResult::Ok;
 }
 
 bool Chip8::loadProgram(std::span<const std::uint8_t> program) {
@@ -100,7 +138,8 @@ StepResult Chip8::step() {
                 pc = stack[--sp];
                 return StepResult::Ok;
             }
-            break;
+            // 0NNN: call a COSMAC VIP machine-code routine. Not emulated; ignored.
+            return StepResult::Ok;
         case 0x1:  // 1NNN: jump to NNN
             pc = nnn;
             return StepResult::Ok;
@@ -115,6 +154,10 @@ StepResult Chip8::step() {
         case 0x4:  // 4XNN: skip the next instruction if VX != NN
             if (v[x] != nn) pc = (pc + 2) & kAddressMask;
             return StepResult::Ok;
+        case 0x5:  // 5XY0: skip the next instruction if VX == VY
+            if (n != 0) break;
+            if (v[x] == v[y]) pc = (pc + 2) & kAddressMask;
+            return StepResult::Ok;
         case 0x6:  // 6XNN: VX = NN
             v[x] = nn;
             return StepResult::Ok;
@@ -124,19 +167,44 @@ StepResult Chip8::step() {
         case 0x8:
             if (executeAlu(x, y, n)) return StepResult::Ok;
             break;
+        case 0x9:  // 9XY0: skip the next instruction if VX != VY
+            if (n != 0) break;
+            if (v[x] != v[y]) pc = (pc + 2) & kAddressMask;
+            return StepResult::Ok;
         case 0xA:  // ANNN: I = NNN
             i = nnn;
+            return StepResult::Ok;
+        case 0xB:  // BNNN: jump to NNN + V0 (COSMAC VIP)
+            pc = (nnn + v[0]) & kAddressMask;
+            return StepResult::Ok;
+        case 0xC:  // CXNN: VX = random byte AND NN
+            v[x] = nextRandom() & nn;
             return StepResult::Ok;
         case 0xD:  // DXYN: draw an 8xN sprite from memory[I] at (VX, VY)
             drawSprite(x, y, n);
             return StepResult::Ok;
+        case 0xE:
+            if (nn == 0x9E) {  // EX9E: skip the next instruction if key VX is down
+                if (keys[v[x] & 0xF]) pc = (pc + 2) & kAddressMask;
+                return StepResult::Ok;
+            }
+            if (nn == 0xA1) {  // EXA1: skip the next instruction if key VX is up
+                if (!keys[v[x] & 0xF]) pc = (pc + 2) & kAddressMask;
+                return StepResult::Ok;
+            }
+            break;
         case 0xF:
             switch (nn) {
                 case 0x07:  // FX07: VX = delay timer
                     v[x] = delayTimer;
                     return StepResult::Ok;
+                case 0x0A:  // FX0A: wait for a key press and release, VX = key
+                    return waitForKey(x);
                 case 0x15:  // FX15: delay timer = VX
                     delayTimer = v[x];
+                    return StepResult::Ok;
+                case 0x18:  // FX18: sound timer = VX (beeps while non-zero)
+                    soundTimer = v[x];
                     return StepResult::Ok;
                 case 0x1E:  // FX1E: I += VX (VF is not touched)
                     i = static_cast<std::uint16_t>(i + v[x]);

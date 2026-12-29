@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Tiny Moosh Games Inc.
 #include <doctest/doctest.h>
 
+#include <set>
 #include <vector>
 
 #include "core/chip8.h"
@@ -109,10 +110,114 @@ TEST_CASE("00E0 clears the screen") {
     CHECK(litPixels(m) == 0);
 }
 
-TEST_CASE("an unimplemented opcode is reported") {
-    auto m = machineWith({0xE09E});
-    CHECK(m.step() == StepResult::UnknownOpcode);
-    CHECK(m.lastOpcode == 0xE09E);
+TEST_CASE("encodings that aren't CHIP-8 instructions are reported") {
+    for (std::uint16_t op : std::initializer_list<std::uint16_t>{0xE0FF, 0xF0FF, 0x5121, 0x9121, 0x8128}) {
+        CAPTURE(op);
+        auto m = machineWith({op});
+        CHECK(m.step() == StepResult::UnknownOpcode);
+        CHECK(m.lastOpcode == op);
+    }
+}
+
+TEST_CASE("0NNN (machine-code call) is ignored") {
+    auto m = machineWith({0x0123});
+    CHECK(m.step() == StepResult::Ok);
+    CHECK(m.pc == 0x202);
+}
+
+TEST_CASE("5XY0 skips when VX == VY, 9XY0 when VX != VY") {
+    // V1 = V2 = 7, V3 = 8
+    auto m = machineWith({0x6107, 0x6207, 0x6308, 0x5120, 0x0000, 0x5130, 0x9120, 0x9130});
+    for (int n = 0; n < 4; ++n) m.step();
+    CHECK(m.pc == 0x20A);  // 5120: equal, skipped
+    m.step();
+    CHECK(m.pc == 0x20C);  // 5130: not equal, no skip
+    m.step();
+    CHECK(m.pc == 0x20E);  // 9120: equal, no skip
+    m.step();
+    CHECK(m.pc == 0x212);  // 9130: not equal, skipped
+}
+
+TEST_CASE("BNNN jumps to NNN + V0") {
+    auto m = machineWith({0x6004, 0xB300});
+    m.step();
+    m.step();
+    CHECK(m.pc == 0x304);
+}
+
+TEST_CASE("CXNN masks a random byte, and the same seed gives the same numbers") {
+    auto run = [](std::uint32_t seed) {
+        Chip8 m;
+        m.seedRandom(seed);
+        std::vector<std::uint8_t> program;
+        for (int n = 0; n < 32; ++n) {
+            program.push_back(0xC0);
+            program.push_back(0xFF);
+        }
+        REQUIRE(m.loadProgram(program));
+        std::vector<std::uint8_t> values;
+        for (int n = 0; n < 32; ++n) {
+            m.step();
+            values.push_back(m.v[0]);
+        }
+        return values;
+    };
+    const auto a = run(1234);
+    CHECK(a == run(1234));
+    CHECK(a != run(99));
+    CHECK(std::set<std::uint8_t>(a.begin(), a.end()).size() > 20);  // not stuck on a few values
+
+    auto masked = machineWith({0xC50F});
+    masked.step();
+    CHECK(masked.v[5] <= 0x0F);
+}
+
+TEST_CASE("EX9E skips if key VX is down, EXA1 if it is up") {
+    auto m = machineWith({0x6A0C, 0xEA9E, 0x0000, 0xEAA1, 0x0000});
+    m.setKey(0xC, true);
+    m.step();
+    m.step();
+    CHECK(m.pc == 0x206);  // C down: EX9E skips
+    m.step();
+    CHECK(m.pc == 0x208);  // C down: EXA1 doesn't skip
+
+    auto up = machineWith({0x6A0C, 0xEA9E, 0xEAA1});
+    up.step();
+    up.step();
+    CHECK(up.pc == 0x204);  // C up: EX9E doesn't skip
+    up.step();
+    CHECK(up.pc == 0x208);  // C up: EXA1 skips
+}
+
+TEST_CASE("FX0A waits for a key to go down and up, timers keep running") {
+    auto m = machineWith({0x6005, 0xF015, 0xF30A, 0x6401});
+    m.step();
+    m.step();
+    REQUIRE(m.runFrame(12) == StepResult::Ok);  // no key: stuck on FX0A
+    CHECK(m.pc == 0x204);
+    CHECK(m.delayTimer == 4);  // but the timer still ticked
+
+    m.setKey(0x9, true);
+    m.runFrame(12);
+    CHECK(m.pc == 0x204);  // down isn't enough, it waits for the release
+
+    m.setKey(0x9, false);
+    m.step();
+    CHECK(m.v[3] == 0x9);
+    CHECK(m.pc == 0x206);
+    m.step();
+    CHECK(m.v[4] == 1);
+}
+
+TEST_CASE("FX18 sets the sound timer, which counts down with the delay timer") {
+    auto m = machineWith({0x6002, 0xF018});
+    m.step();
+    m.step();
+    CHECK(m.soundTimer == 2);
+    m.tickTimers();
+    m.tickTimers();
+    m.tickTimers();
+    CHECK(m.soundTimer == 0);
 }
 
 TEST_CASE("2NNN calls and 00EE returns") {
