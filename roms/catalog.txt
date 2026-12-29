@@ -1,0 +1,6 @@
+# The games in this folder, in the order the cartridge picker lists them
+# (chip8 roms/). All three are by John Earnest, CC0 1.0; see README.md.
+# file | title | author | year
+outlaw.ch8        | Outlaw         | John Earnest | 2014
+slipperyslope.ch8 | Slippery Slope | John Earnest | 2018
+caveexplorer.ch8  | Cave Explorer  | John Earnest | 2014

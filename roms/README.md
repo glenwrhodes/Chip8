@@ -64,6 +64,31 @@ a PC keyboard are **W / A / S / D**.
 - **Cave Explorer:** W A S D walk the overworld, one tile per press. In the platform
   levels, **E** picks up or drops crates and **Q** (keypad 4) restarts the level.
 
+## Cartridge picker
+
+Give the emulator this folder instead of one ROM and it lists the games to
+choose from:
+
+```
+chip8 roms/
+```
+
+**W / S** (keypad 5 / 8) or the arrow keys move the selection, and **E**
+(keypad 6) or **Enter** starts the game. In the window, **F3** goes back to the
+list, **F2** restarts the game, and dropping a ROM file (or a folder of them)
+on the window loads it.
+
+The list comes from `catalog.txt` (file, title, author, year, in the order
+shown). Any other `.ch8` or `.c8` file in the folder is listed after them by
+its file name. Each game still gets the settings from its `.cfg` file.
+
+`../scripts/picker.txt` films the picker: the selection moves down to Cave
+Explorer and back to Slippery Slope, which starts and plays its first moves.
+
+```
+chip8 roms/ --input scripts/picker.txt --frames frames/picker
+```
+
 ## Recorded runs
 
 Each game has an input script in `../scripts/` that plays it for a while:

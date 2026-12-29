@@ -7,6 +7,7 @@
 #include "core/chip8.h"
 #include "core/debugger.h"
 #include "gfx/image.h"
+#include "gfx/picker_view.h"
 
 namespace gfx {
 
@@ -22,7 +23,8 @@ constexpr std::string_view kViewNames = "screen, debug";
 // `previous` is the machine as it was before the instructions last run, if
 // any; the debugger view highlights the values that differ from it. With a
 // `debugger` it also shows whether the run is paused and where the breakpoints are.
+// With a `picker`, the cartridge picker is drawn where the display would be.
 Image renderView(View view, const chip8::Chip8& machine, int scale, const chip8::Chip8* previous = nullptr,
-                 const chip8::Debugger* debugger = nullptr);
+                 const chip8::Debugger* debugger = nullptr, const PickerScreen* picker = nullptr);
 
 }  // namespace gfx

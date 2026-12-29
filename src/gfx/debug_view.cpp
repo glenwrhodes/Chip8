@@ -277,11 +277,11 @@ std::string debugStatus(const chip8::Debugger* debugger) {
 }
 
 Image renderDebugView(const chip8::Chip8& machine, int scale, const chip8::Chip8* previous,
-                      const chip8::Debugger* debugger) {
+                      const chip8::Debugger* debugger, const Image* screen) {
     const DebugLayout l = debugLayout(scale);
     const int f = l.fontScale;
     Image image(l.width, l.height, kPanelBackground);
-    blit(image, renderDisplay(machine, scale), 0, 0);
+    blit(image, screen ? *screen : renderDisplay(machine, scale), 0, 0);
     const int dividerY = l.bottomY - 5 * f - f;
     fillRect(image, l.panelX, 0, f, dividerY, kPanelDivider);
     fillRect(image, 0, dividerY, l.width, f, kPanelDivider);

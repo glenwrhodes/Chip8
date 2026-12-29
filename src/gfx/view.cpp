@@ -18,12 +18,14 @@ bool parseView(std::string_view name, View& view) {
 }
 
 Image renderView(View view, const chip8::Chip8& machine, int scale, const chip8::Chip8* previous,
-                 const chip8::Debugger* debugger) {
+                 const chip8::Debugger* debugger, const PickerScreen* picker) {
+    Image screen = picker ? renderPicker(*picker, scale) : renderDisplay(machine, scale);
     switch (view) {
-        case View::Debug: return renderDebugView(machine, scale, previous, debugger);
+        // Nothing runs behind the picker, so no RUNNING/PAUSED status then.
+        case View::Debug: return renderDebugView(machine, scale, previous, picker ? nullptr : debugger, &screen);
         case View::Screen: break;
     }
-    return renderDisplay(machine, scale);
+    return screen;
 }
 
 }  // namespace gfx

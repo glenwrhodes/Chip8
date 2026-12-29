@@ -28,6 +28,14 @@ bool Debugger::hasBreakpoint(std::uint16_t address) const {
     return std::find(breakpoints_.begin(), breakpoints_.end(), address & 0xFFF) != breakpoints_.end();
 }
 
+void Debugger::restart() {
+    cycle_ = 0;
+    atBreakpoint_ = false;
+    resumed_ = false;
+    pendingSteps_ = 0;
+    pendingFrameStep_ = false;
+}
+
 void Debugger::run() {
     if (paused_) resumed_ = true;
     paused_ = false;

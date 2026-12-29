@@ -103,7 +103,8 @@ std::string debugStatus(const chip8::Debugger* debugger);
 // `previous`, if given, is the machine as it was before the instructions last
 // run; values that differ from it are highlighted. `debugger`, if given, adds
 // the run's status and a marker beside each line of code with a breakpoint.
+// `screen`, if given, is drawn in place of the display (the cartridge picker).
 Image renderDebugView(const chip8::Chip8& machine, int scale, const chip8::Chip8* previous = nullptr,
-                      const chip8::Debugger* debugger = nullptr);
+                      const chip8::Debugger* debugger = nullptr, const Image* screen = nullptr);
 
 }  // namespace gfx

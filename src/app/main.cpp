@@ -3,6 +3,7 @@
 //
 // Usage:
 //   chip8 [ROM] [options]          play in a window (the ROM file, or a built-in demo)
+//   chip8 FOLDER [options]         choose a game from the ROMs in a folder (the cartridge picker)
 //   chip8 [ROM] [options] --check  run headless and exit; no window
 //   chip8 [ROM] [options] --frames DIR
 //                                  save every frame of the display as a PNG; no window
@@ -24,6 +25,9 @@
 // .cfg extension (game.ch8 -> game.cfg); options on the command line win.
 //
 // Keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V. Esc quits.
+// Cartridge picker: keypad 5 / 8 (W / S, or the arrow keys) choose, 6 (E, or Enter) starts.
+// Window: F2 resets the game, F3 goes back to the picker, and dropping a ROM
+// file (or a folder) on the window loads it.
 // Debugger keys (window): Space or F5 pause/run, N or F10 one instruction,
 // M or F11 to the end of the frame, F9 breakpoint at PC on/off.
 // Input scripts can pause, step and set breakpoints too (see core/input_script.h).
@@ -41,12 +45,13 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "app/rom_file.h"
+#include "app/session.h"
 #include "app/window.h"
 #include "asm/assembler.h"
 #include "core/chip8.h"
@@ -65,7 +70,7 @@ struct Options {
     bool check = false;
     const chip8::Demo* demo = &chip8::kDemos[0];
     bool demoGiven = false;
-    std::string romPath;
+    std::string romPath;  // a ROM file, or a folder of them for the picker
     std::string framesDir;
     std::string inputFile;
     std::uint32_t seed = chip8::kDefaultSeed;
@@ -90,7 +95,7 @@ struct Program {
 void printUsage() {
     std::fprintf(stderr,
                  "Chip8 - a CHIP-8 emulator. Copyright (c) 2026 Tiny Moosh Games Inc.\n"
-                 "usage: chip8 [ROM] [options]              play in a window\n"
+                 "usage: chip8 [ROM|FOLDER] [options]       play in a window (a folder: choose a game)\n"
                  "       chip8 [ROM] [options] --check      run headless and exit\n"
                  "       chip8 [ROM] [options] --frames DIR save each frame as a PNG\n"
                  "options: --demo NAME  --input SCRIPT  --seed N  --count N  --scale S\n"
@@ -98,6 +103,7 @@ void printUsage() {
                  "         --view screen|debug  --break ADDR  --quirks vip|octo  --quirk NAME=on|off  --speed N\n"
                  "keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V   Esc quits\n"
                  "debugger: Space/F5 pause/run  N/F10 step  M/F11 step frame  F9 breakpoint at PC\n"
+                 "games: F2 reset  F3 back to the picker  drop a ROM on the window to load it\n"
                  "demos:");
     for (const auto& demo : chip8::kDemos) {
         std::fprintf(stderr, " %.*s", static_cast<int>(demo.name.size()), demo.name.data());
@@ -188,15 +194,8 @@ bool parseArgs(int argc, char** argv, Options& opts) {
     return true;
 }
 
-bool loadProgram(const Options& opts, Program& program) {
-    if (!opts.romPath.empty()) {
-        std::string error;
-        if (!frontend::loadRomFile(opts.romPath, program.bytes, error)) {
-            std::fprintf(stderr, "error: %s\n", error.c_str());
-            return false;
-        }
-        return true;
-    }
+// A built-in demo, assembled if it is written in assembly.
+bool loadDemo(const Options& opts, Program& program) {
     const chip8::Demo& demo = *opts.demo;
     if (demo.source.empty()) {
         program.bytes.assign(demo.program.begin(), demo.program.end());
@@ -214,27 +213,27 @@ bool loadProgram(const Options& opts, Program& program) {
     return true;
 }
 
-// Settings: defaults, then the ROM's .cfg file if there is one, then the command line.
-bool loadSettings(const Options& opts, chip8::Settings& settings) {
-    if (!opts.romPath.empty()) {
-        const auto cfg = std::filesystem::path(opts.romPath).replace_extension(".cfg");
-        std::ifstream file(cfg, std::ios::binary);
-        if (file) {
-            std::stringstream buffer;
-            buffer << file.rdbuf();
-            std::string error;
-            if (!chip8::parseSettings(buffer.str(), settings, error)) {
-                std::fprintf(stderr, "error: %s: %s\n", cfg.string().c_str(), error.c_str());
-                return false;
-            }
-        }
+// Starts what the command line asks for: the picker for a folder, a ROM
+// file, or a demo. Prints the settings when they aren't the defaults.
+bool start(const Options& opts, const Program& demo, frontend::Session& session) {
+    std::string error;
+    std::error_code ec;
+    bool ok;
+    if (!opts.romPath.empty() && std::filesystem::is_directory(opts.romPath, ec)) {
+        ok = session.openPicker(opts.romPath, error);
+    } else if (!opts.romPath.empty()) {
+        ok = session.startRom(opts.romPath, error);
+    } else {
+        ok = session.startProgram(demo.bytes, std::string(opts.demo->name), error);
     }
-    for (const auto& [name, value] : opts.settings) {
-        std::string error;
-        if (!chip8::applySetting(name, value, settings, error)) {
-            std::fprintf(stderr, "error: %s\n", error.c_str());
-            return false;
-        }
+    if (!ok) {
+        std::fprintf(stderr, "error: %s\n", error.c_str());
+        return false;
+    }
+    const chip8::Settings& settings = session.settings();
+    if (!session.inPicker() &&
+        (!(settings.quirks == chip8::Quirks::vip()) || settings.speed != chip8::kInstructionsPerFrame)) {
+        std::printf("settings: %s\n", chip8::describe(settings).c_str());
     }
     return true;
 }
@@ -264,12 +263,21 @@ bool loadScript(const Options& opts, chip8::InputScript& script) {
 }
 
 // Applies this frame's scripted input and debugger commands, then runs one
-// tick (a 60 Hz frame while running). Says so when a breakpoint stops the run.
+// tick (a 60 Hz frame while running, or the picker reading the keypad). Says
+// so when the picker starts a game or a breakpoint stops the run.
 // Returns false (and says why) if the program hits an error.
-bool runTick(chip8::Chip8& machine, chip8::Debugger& debugger, chip8::InputPlayer& input, int frame) {
+bool runTick(frontend::Session& session, chip8::InputPlayer& input, int frame) {
+    chip8::Chip8& machine = session.machine();
+    chip8::Debugger& debugger = session.debugger();
     input.apply(frame, machine, &debugger);
     const int hits = debugger.breakHits();
-    const auto result = debugger.tick();
+    const auto tick = session.tick();
+    if (tick.started) {
+        std::printf("frame %d: started %s (%s)\n", frame, session.name().c_str(),
+                    chip8::describe(session.settings()).c_str());
+    }
+    if (!tick.error.empty()) std::fprintf(stderr, "frame %d: cannot start that game: %s\n", frame, tick.error.c_str());
+    const auto result = tick.step;
     if (result != chip8::StepResult::Ok) {
         // PC has already moved past the failed instruction.
         std::fprintf(stderr, "error: frame %d: %s, opcode %04X at %03X\n", frame, chip8::describe(result),
@@ -310,20 +318,24 @@ int frameCount(const Options& opts, const chip8::InputScript& script) {
     return std::max(opts.demo->defaultFrames, script.lastFrame() + 1);
 }
 
-int runCheck(chip8::Chip8& machine, chip8::Debugger& debugger, const Program& program,
-             const chip8::InputScript& script, const Options& opts) {
+int runCheck(frontend::Session& session, const Program& program, const chip8::InputScript& script,
+             const Options& opts) {
+    const chip8::Chip8& machine = session.machine();
     const int frames = frameCount(opts, script);
     chip8::InputPlayer input(script);
     for (int f = 0; f < frames; ++f) {
-        if (!runTick(machine, debugger, input, f)) return 1;
+        if (!runTick(session, input, f)) return 1;
     }
+    if (session.inPicker()) std::printf("still in the cartridge picker\n");
     std::printf("check ok: %d frames at %d instructions each, %zu key events, %d pixels lit, PC=%03X\n", frames,
                 machine.instructionsPerFrame, script.events.size(), litPixels(machine), machine.pc);
     return reportResults(machine, program) ? 0 : 1;
 }
 
-int runFrames(chip8::Chip8& machine, chip8::Debugger& debugger, const Program& program,
-              const chip8::InputScript& script, const Options& opts) {
+int runFrames(frontend::Session& session, const Program& program, const chip8::InputScript& script,
+              const Options& opts) {
+    const chip8::Chip8& machine = session.machine();
+    const chip8::Debugger& debugger = session.debugger();
     std::error_code ec;
     std::filesystem::create_directories(opts.framesDir, ec);
     if (ec) {
@@ -338,12 +350,13 @@ int runFrames(chip8::Chip8& machine, chip8::Debugger& debugger, const Program& p
     for (int f = 0; f < frames; ++f) {
         const chip8::Chip8 before = machine;
         const long long executed = debugger.executed();
-        if (!runTick(machine, debugger, input, f)) return 1;
+        if (!runTick(session, input, f)) return 1;
         if (debugger.executed() != executed) previous = before;
+        const auto picker = session.picker() ? std::optional(session.picker()->screen()) : std::nullopt;
         char name[32];
         std::snprintf(name, sizeof name, "frame_%05d.png", f);
         const auto path = std::filesystem::path(opts.framesDir) / name;
-        if (!gfx::writePng(path, gfx::renderView(opts.view, machine, opts.scale, &previous, &debugger))) {
+        if (!gfx::writePng(path, gfx::renderView(opts.view, machine, opts.scale, &previous, &debugger, picker ? &*picker : nullptr))) {
             std::fprintf(stderr, "error: cannot write %s\n", path.string().c_str());
             return 1;
         }
@@ -362,45 +375,31 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    Program program;
-    if (!loadProgram(opts, program)) return 1;
+    Program program;  // a demo's bytes and symbols; empty for ROMs
+    if (opts.romPath.empty() && !loadDemo(opts, program)) return 1;
     chip8::InputScript script;
     if (!loadScript(opts, script)) return 2;
-    chip8::Settings settings;
-    if (!loadSettings(opts, settings)) return 2;
-    if (!(settings.quirks == chip8::Quirks::vip()) || settings.speed != chip8::kInstructionsPerFrame) {
-        std::printf("settings: %s\n", chip8::describe(settings).c_str());
-    }
 
     // Headless runs are reproducible; a game in the window gets fresh random numbers.
     if (!opts.headless() && !opts.seedGiven) {
         opts.seed = static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count());
     }
-    chip8::Chip8 machine;
-    settings.applyTo(machine);
-    machine.seedRandom(opts.seed);
-    if (!machine.loadProgram(program.bytes)) {
-        std::fprintf(stderr, "error: program is too big for memory\n");
-        return 1;
-    }
+    frontend::Session session(opts.settings, opts.seed);
+    for (const auto address : opts.breakpoints) session.debugger().addBreakpoint(address);
+    if (!start(opts, program, session)) return 1;
 
-    chip8::Debugger debugger(machine);
-    for (const auto address : opts.breakpoints) debugger.addBreakpoint(address);
-
-    if (opts.check) return runCheck(machine, debugger, program, script, opts);
-    if (!opts.framesDir.empty()) return runFrames(machine, debugger, program, script, opts);
+    if (opts.check) return runCheck(session, program, script, opts);
+    if (!opts.framesDir.empty()) return runFrames(session, program, script, opts);
 
     frontend::WindowOptions window;
-    const std::string name = opts.romPath.empty() ? std::string(opts.demo->name)
-                                                  : std::filesystem::path(opts.romPath).filename().string();
-    window.title = "Chip8 - " + name;
+    window.title = "Chip8";
     window.scale = opts.scale;
     window.frameLimit = opts.frameCount;
     window.screenshot = opts.screenshot;
     window.mute = opts.mute;
     window.view = opts.view;
     chip8::InputPlayer input(script);
-    const int code = frontend::runWindow(machine, debugger, input, window);
-    reportResults(machine, program);
+    const int code = frontend::runWindow(session, input, window);
+    reportResults(session.machine(), program);
     return code;
 }

@@ -41,6 +41,10 @@ public:
     // stopping early at a breakpoint.
     void stepFrame() { pendingFrameStep_ = true; }
 
+    // A new program has started (or the same one again): forget where the run
+    // was within the frame and any steps asked for. Breakpoints and pausing stay.
+    void restart();
+
     // One 60th of a second. Returns the first error the machine hits.
     StepResult tick();
 

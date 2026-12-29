@@ -5,6 +5,8 @@
 #include <SDL.h>
 
 #include <atomic>
+#include <filesystem>
+#include <optional>
 #include <cstdio>
 #include <vector>
 
@@ -100,10 +102,55 @@ bool debuggerKey(SDL_Scancode key, chip8::Chip8& machine, chip8::Debugger& debug
     }
 }
 
+void reportStart(const TickResult& result, const Session& session) {
+    if (result.started) std::printf("started %s (%s)\n", session.name().c_str(), chip8::describe(session.settings()).c_str());
+    if (!result.error.empty()) std::fprintf(stderr, "cannot start that game: %s\n", result.error.c_str());
+}
+
+// Keys for the session: reset, the picker, and the picker's own keys.
+// Returns true if something new was loaded (or reset).
+bool sessionKey(SDL_Scancode key, Session& session, bool& handled) {
+    handled = true;
+    Picker* picker = session.picker();
+    switch (key) {
+        case SDL_SCANCODE_F2: session.reset(); return !session.inPicker();
+        case SDL_SCANCODE_F3: return session.reopenPicker();
+        case SDL_SCANCODE_UP:
+            if (picker) picker->move(-1);
+            return false;
+        case SDL_SCANCODE_DOWN:
+            if (picker) picker->move(1);
+            return false;
+        case SDL_SCANCODE_RETURN:
+        case SDL_SCANCODE_KP_ENTER: {
+            if (!picker) return false;
+            const TickResult result = session.chooseSelected();
+            reportStart(result, session);
+            return result.started;
+        }
+        default: handled = false; return false;
+    }
+}
+
+// A file or folder dropped on the window: a ROM starts, a folder opens the picker.
+bool loadDropped(const char* file, Session& session) {
+    const std::filesystem::path path(std::u8string(reinterpret_cast<const char8_t*>(file)));  // SDL gives UTF-8
+    std::string error;
+    std::error_code ec;
+    const bool ok = std::filesystem::is_directory(path, ec) ? session.openPicker(path, error) : session.startRom(path, error);
+    if (ok) {
+        std::printf("loaded %s\n", path.string().c_str());
+    } else {
+        std::fprintf(stderr, "cannot load %s: %s\n", path.string().c_str(), error.c_str());
+    }
+    return ok;
+}
+
 }  // namespace
 
-int runWindow(chip8::Chip8& machine, chip8::Debugger& debugger, chip8::InputPlayer& input,
-              const WindowOptions& options) {
+int runWindow(Session& session, chip8::InputPlayer& input, const WindowOptions& options) {
+    chip8::Chip8& machine = session.machine();
+    chip8::Debugger& debugger = session.debugger();
     SDL_SetMainReady();
     Sdl sdl;
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
@@ -119,7 +166,7 @@ int runWindow(chip8::Chip8& machine, chip8::Debugger& debugger, chip8::InputPlay
     }
 
     // The view's size doesn't change while it runs, so the first picture sets the window's size.
-    const gfx::Image first = gfx::renderView(options.view, machine, options.scale, nullptr, &debugger);
+    const gfx::Image first = gfx::renderView(options.view, machine, options.scale, nullptr, &debugger);  // pickers are the same size
     const int width = first.width;
     const int height = first.height;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");  // keep pixels sharp when the window is resized
@@ -151,17 +198,28 @@ int runWindow(chip8::Chip8& machine, chip8::Debugger& debugger, chip8::InputPlay
     bool running = true;
     bool halted = false;
     chip8::Chip8 previous = machine;  // as it was before the instructions last shown ran
-    bool shownPaused = false;          // what the title says
+    std::string shownTitle;             // what the title bar says now
 
     while (running) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT) running = false;
+            if (event.type == SDL_DROPFILE) {
+                if (loadDropped(event.drop.file, session)) {
+                    halted = false;
+                    previous = machine;
+                }
+                SDL_free(event.drop.file);
+            }
             if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
                 if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE) running = false;
-                if (event.type == SDL_KEYDOWN && !event.key.repeat &&
-                    debuggerKey(event.key.keysym.scancode, machine, debugger)) {
-                    continue;
+                if (event.type == SDL_KEYDOWN && !event.key.repeat) {
+                    bool handled = false;
+                    if (sessionKey(event.key.keysym.scancode, session, handled)) {
+                        halted = false;
+                        previous = machine;
+                    }
+                    if (handled || debuggerKey(event.key.keysym.scancode, machine, debugger)) continue;
                 }
                 const int key = keypadKeyFor(event.key.keysym.scancode);
                 if (key >= 0 && !event.key.repeat) machine.setKey(key, event.type == SDL_KEYDOWN);
@@ -180,26 +238,31 @@ int runWindow(chip8::Chip8& machine, chip8::Debugger& debugger, chip8::InputPlay
             pending -= kFrameSeconds;
             input.apply(frame, machine, &debugger);
             const int hits = debugger.breakHits();
-            const auto result = debugger.tick();
+            const TickResult tick = session.tick();
+            reportStart(tick, session);
+            const auto result = tick.step;
             if (debugger.breakHits() != hits) std::printf("frame %d: %s\n", frame, chip8::describeBreak(machine).c_str());
             ++frame;
             if (result != chip8::StepResult::Ok) {
                 std::fprintf(stderr, "error: frame %d: %s, opcode %04X at %03X; stopped\n", frame - 1,
                              chip8::describe(result), machine.lastOpcode, (machine.pc - 2) & 0xFFF);
-                SDL_SetWindowTitle(sdl.window, (options.title + " - stopped").c_str());
                 halted = true;
                 exitCode = 1;
             }
         }
         beeper.set(!halted && !debugger.paused() && machine.soundTimer > 0);
         if (debugger.executed() != executed) previous = before;  // keep the highlights until more runs
-        if (!halted && debugger.paused() != shownPaused) {
-            shownPaused = debugger.paused();
-            SDL_SetWindowTitle(sdl.window, (options.title + (shownPaused ? " - paused" : "")).c_str());
+        const char* state = halted ? " - stopped" : (!session.inPicker() && debugger.paused()) ? " - paused" : "";
+        const std::string title = options.title + " - " + session.name() + state;
+        if (title != shownTitle) {
+            shownTitle = title;
+            SDL_SetWindowTitle(sdl.window, title.c_str());
         }
 
         // Draw the same image the PNG frames use.
-        const gfx::Image image = gfx::renderView(options.view, machine, options.scale, &previous, &debugger);
+        const auto picker = session.picker() ? std::optional(session.picker()->screen()) : std::nullopt;
+        const gfx::Image image =
+            gfx::renderView(options.view, machine, options.scale, &previous, &debugger, picker ? &*picker : nullptr);
         SDL_UpdateTexture(sdl.texture, nullptr, image.pixels.data(), image.width * 4);
         SDL_SetRenderDrawColor(sdl.renderer, 0, 0, 0, 255);
         SDL_RenderClear(sdl.renderer);

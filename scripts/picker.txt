@@ -1,0 +1,22 @@
+# Films the cartridge picker: the list of games, the selection moving down to
+# Cave Explorer and back up to Slippery Slope, which then starts and plays
+# its first moves on level 1.
+#   chip8 roms/ --input scripts/picker.txt --frames frames/picker
+#   chip8 roms/ --input scripts/picker.txt --frames frames/picker_debug --view debug
+#
+# The picker reads the keypad: 8 (S) moves down, 5 (W) up, 6 (E) starts.
+# Frame numbers go on counting after the game starts.
+
+frame 60:  press 8 for 6    # down: Slippery Slope
+frame 100: press 8 for 6    # down: Cave Explorer
+frame 150: press 5 for 6    # up: back to Slippery Slope
+frame 200: press 6 for 6    # start it
+# Slippery Slope's own first moves (scripts/slipperyslope.txt), 201 frames
+# later: the game's frame 0 runs at frame 201, after the start at 200.
+frame 261: press 9 for 5    # title screen: skate right into the goal
+frame 331: press 6 for 5    # level 1 card: any key to start
+frame 401: press 7 for 5    # level 1: slide left
+frame 446: press 8 for 5    # slide down
+frame 496: press 7 for 5    # slide left
+frame 531: press 5 for 5    # slide up
+frame 600: end
