@@ -3,6 +3,7 @@
 
 #include "gfx/debug_view.h"
 #include "gfx/screen.h"
+#include "gfx/shell_view.h"
 
 namespace gfx {
 
@@ -11,6 +12,8 @@ bool parseView(std::string_view name, View& view) {
         view = View::Screen;
     } else if (name == "debug") {
         view = View::Debug;
+    } else if (name == "shell") {
+        view = View::Shell;
     } else {
         return false;
     }
@@ -23,6 +26,7 @@ Image renderView(View view, const chip8::Chip8& machine, int scale, const chip8:
     switch (view) {
         // Nothing runs behind the picker, so no RUNNING/PAUSED status then.
         case View::Debug: return renderDebugView(machine, scale, previous, picker ? nullptr : debugger, &screen);
+        case View::Shell: return renderShellView(machine, scale, screen);
         case View::Screen: break;
     }
     return screen;

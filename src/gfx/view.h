@@ -14,11 +14,12 @@ namespace gfx {
 enum class View {
     Screen,  // the 64x32 display on its own
     Debug,   // the debugger: registers, code, memory, sprite, stack and keypad around the display
+    Shell,   // the display set in a retro handheld, with its hex keypad
 };
 
-// "screen" or "debug". Returns false for any other name.
+// "screen", "debug" or "shell". Returns false for any other name.
 bool parseView(std::string_view name, View& view);
-constexpr std::string_view kViewNames = "screen, debug";
+constexpr std::string_view kViewNames = "screen, debug, shell";
 
 // `previous` is the machine as it was before the instructions last run, if
 // any; the debugger view highlights the values that differ from it. With a

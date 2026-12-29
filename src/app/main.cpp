@@ -18,7 +18,8 @@
 //   --quirks P        quirk preset: vip (default) or octo
 //   --quirk Q=on|off  one quirk (see core/settings.h)
 //   --speed N         instructions per frame (default 12)
-//   --view V          what to show: screen (default) or debug (registers, code, memory, stack, keypad)
+//   --view V          what to show: screen, debug (registers, code, memory, stack, keypad) or
+//                     shell (the handheld). The window opens in shell, --frames in screen.
 //   --break ADDR      pause just before the instruction at ADDR (hex) runs; may be repeated
 //
 // A ROM can carry its settings in a file next to it with the same name and a
@@ -79,7 +80,8 @@ struct Options {
     int scale = 10;
     bool mute = false;
     std::string screenshot;
-    gfx::View view = gfx::View::Screen;
+    gfx::View view = gfx::View::Screen;  // for --frames; the window opens in the shell unless --view is given
+    bool viewGiven = false;
     std::vector<std::uint16_t> breakpoints;
     std::vector<std::pair<std::string, std::string>> settings;  // from the command line, in order
 
@@ -100,7 +102,7 @@ void printUsage() {
                  "       chip8 [ROM] [options] --frames DIR save each frame as a PNG\n"
                  "options: --demo NAME  --input SCRIPT  --seed N  --count N  --scale S\n"
                  "         --mute  --screenshot PNG (window, with --count)\n"
-                 "         --view screen|debug  --break ADDR  --quirks vip|octo  --quirk NAME=on|off  --speed N\n"
+                 "         --view screen|debug|shell  --break ADDR  --quirks vip|octo  --quirk NAME=on|off  --speed N\n"
                  "keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V   Esc quits\n"
                  "debugger: Space/F5 pause/run  N/F10 step  M/F11 step frame  F9 breakpoint at PC\n"
                  "games: F2 reset  F3 back to the picker  drop a ROM on the window to load it\n"
@@ -157,6 +159,7 @@ bool parseArgs(int argc, char** argv, Options& opts) {
                              static_cast<int>(gfx::kViewNames.size()), gfx::kViewNames.data());
                 return false;
             }
+            opts.viewGiven = true;
         } else if (arg == "--break" && hasValue) {
             const unsigned long address = std::strtoul(argv[++a], nullptr, 16);
             if (address > 0xFFF) {
@@ -397,7 +400,7 @@ int main(int argc, char** argv) {
     window.frameLimit = opts.frameCount;
     window.screenshot = opts.screenshot;
     window.mute = opts.mute;
-    window.view = opts.view;
+    window.view = opts.viewGiven ? opts.view : gfx::View::Shell;
     chip8::InputPlayer input(script);
     const int code = frontend::runWindow(session, input, window);
     reportResults(session.machine(), program);
