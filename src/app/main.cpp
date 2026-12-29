@@ -17,7 +17,7 @@
 //   --quirks P        quirk preset: vip (default) or octo
 //   --quirk Q=on|off  one quirk (see core/settings.h)
 //   --speed N         instructions per frame (default 12)
-//   --view V          what to show: screen (default) or debug (registers beside the display)
+//   --view V          what to show: screen (default) or debug (registers, code, memory, stack, keypad)
 //
 // A ROM can carry its settings in a file next to it with the same name and a
 // .cfg extension (game.ch8 -> game.cfg); options on the command line win.
@@ -314,11 +314,12 @@ int runFrames(chip8::Chip8& machine, const Program& program, const chip8::InputS
     const int frames = frameCount(opts, script);
     chip8::InputPlayer input(script);
     for (int f = 0; f < frames; ++f) {
+        const chip8::Chip8 before = machine;  // the debugger highlights what this frame changed
         if (!runFrame(machine, input, f)) return 1;
         char name[32];
         std::snprintf(name, sizeof name, "frame_%05d.png", f);
         const auto path = std::filesystem::path(opts.framesDir) / name;
-        if (!gfx::writePng(path, gfx::renderView(opts.view, machine, opts.scale))) {
+        if (!gfx::writePng(path, gfx::renderView(opts.view, machine, opts.scale, &before))) {
             std::fprintf(stderr, "error: cannot write %s\n", path.string().c_str());
             return 1;
         }

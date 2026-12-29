@@ -135,6 +135,7 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
     int exitCode = 0;
     bool running = true;
     bool halted = false;
+    chip8::Chip8 previous = machine;  // as it was before the frames last shown ran
 
     while (running) {
         SDL_Event event;
@@ -153,6 +154,8 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
         last = now;
         if (pending > kMaxCatchUpSeconds) pending = kMaxCatchUpSeconds;
         const bool limited = options.frameLimit > 0;
+        const chip8::Chip8 before = machine;
+        const int framesBefore = frame;
         while (pending >= kFrameSeconds && !halted && !(limited && frame >= options.frameLimit)) {
             pending -= kFrameSeconds;
             input.apply(frame, machine);
@@ -167,9 +170,10 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
             }
         }
         beeper.set(!halted && machine.soundTimer > 0);
+        if (frame != framesBefore) previous = before;  // keep the highlights until new frames run
 
         // Draw the same image the PNG frames use.
-        const gfx::Image image = gfx::renderView(options.view, machine, options.scale);
+        const gfx::Image image = gfx::renderView(options.view, machine, options.scale, &previous);
         SDL_UpdateTexture(sdl.texture, nullptr, image.pixels.data(), image.width * 4);
         SDL_SetRenderDrawColor(sdl.renderer, 0, 0, 0, 255);
         SDL_RenderClear(sdl.renderer);

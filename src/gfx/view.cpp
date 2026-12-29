@@ -17,9 +17,9 @@ bool parseView(std::string_view name, View& view) {
     return true;
 }
 
-Image renderView(View view, const chip8::Chip8& machine, int scale) {
+Image renderView(View view, const chip8::Chip8& machine, int scale, const chip8::Chip8* previous) {
     switch (view) {
-        case View::Debug: return renderDebugView(machine, scale);
+        case View::Debug: return renderDebugView(machine, scale, previous);
         case View::Screen: break;
     }
     return renderDisplay(machine, scale);

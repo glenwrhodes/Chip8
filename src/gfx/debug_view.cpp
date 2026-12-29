@@ -12,7 +12,7 @@ namespace gfx {
 
 namespace {
 
-constexpr int kRegisterLines = 14;  // as many as registerLines() returns
+constexpr int kRegisterLines = 14;  // heading, blank, V0-VF in 8 rows, blank, 3 rows
 constexpr int kRegisterChars = 15;  // the longest register line
 constexpr int kColumnGap = 3;       // characters between the register and code columns
 constexpr int kCodeChars = 24;      // "2A4 D015  DRW VA, VB, 15"
@@ -20,26 +20,168 @@ constexpr int kCodeBefore = 4;      // instructions shown above the one at PC
 // Two characters of margin, the two columns, two characters of margin.
 constexpr int kPanelChars = 2 + kRegisterChars + kColumnGap + kCodeChars + 2;
 
-std::string format(const char* pattern, int a, int b) {
-    char text[32];
-    std::snprintf(text, sizeof text, pattern, a, b);
+constexpr int kMemoryChars = 5 + 3 * kMemoryRowBytes - 1;  // "2A8  F0 90 90 F0 10 10 F0 00"
+constexpr int kMemoryBeforeRows = 2;                       // rows shown above the one holding I
+constexpr int kStackChars = 8;
+constexpr int kSectionGap = 4;      // characters between the lower sections
+constexpr int kLowerLines = 2 + 8;  // heading, blank, 8 lines of contents
+
+template <typename... Args>
+std::string format(const char* pattern, Args... args) {
+    char text[48];
+    std::snprintf(text, sizeof text, pattern, args...);
     return text;
+}
+
+// A tight box behind `chars` characters of text at (x, y).
+void textBox(Image& image, int x, int y, int chars, int f, std::uint32_t colour) {
+    fillRect(image, x - f, y - f, chars * kGlyphAdvance * f + f, (kGlyphHeight + 2) * f, colour);
+}
+
+// Text in the value colour, or boxed and bright if it changed.
+void drawValue(Image& image, int x, int y, std::string_view text, bool changed, int f) {
+    if (changed) textBox(image, x, y, static_cast<int>(text.size()), f, kPanelChangedBox);
+    drawText(image, x, y, text, changed ? kPanelChangedText : kPanelValue, f);
+}
+
+int lineY(const DebugLayout& layout, int top, int line) { return top + line * layout.lineHeight; }
+
+void drawRegisters(Image& image, const DebugLayout& l, const chip8::Chip8& m, const chip8::Chip8* previous) {
+    const int f = l.fontScale, advance = kGlyphAdvance * f;
+    drawText(image, l.textX, l.textY, "REGISTERS", kPanelHeading, f);
+    for (const auto& field : registerFields(m, previous)) {
+        const int x = l.textX + field.column * advance;
+        const int y = lineY(l, l.textY, field.line);
+        drawText(image, x, y, field.label, kPanelLabel, f);
+        drawValue(image, x + 3 * advance, y, field.value, field.changed, f);
+    }
+}
+
+void drawCode(Image& image, const DebugLayout& l, const chip8::Chip8& m) {
+    const int f = l.fontScale, advance = kGlyphAdvance * f;
+    drawText(image, l.codeX, l.textY, "CODE", kPanelHeading, f);
+    const CodeListing listing = codeListing(m);
+    for (int k = 0; k < static_cast<int>(listing.lines.size()); ++k) {
+        const std::string_view line = listing.lines[k];
+        const int y = lineY(l, l.textY, kCodeFirstLine + k);
+        if (k == listing.current) {
+            // The instruction at PC: dark text on an amber bar.
+            fillRect(image, l.codeX - 3 * f, y - 2 * f, kCodeChars * advance + 4 * f, 11 * f, kPanelHighlight);
+            drawText(image, l.codeX, y, line, kPanelBackground, f);
+            continue;
+        }
+        // Address and opcode dim, the instruction bright.
+        drawText(image, l.codeX, y, line.substr(0, 8), kPanelLabel, f);
+        drawText(image, l.codeX + 10 * advance, y, line.substr(10), kPanelValue, f);
+    }
+}
+
+void drawMemory(Image& image, const DebugLayout& l, const chip8::Chip8& m, const chip8::Chip8* previous) {
+    const int f = l.fontScale, advance = kGlyphAdvance * f;
+    drawText(image, l.memoryX, l.bottomY, "MEMORY", kPanelHeading, f);
+    const MemoryDump dump = memoryDump(m);
+    const int iAddress = m.i & 0xFFF;
+    for (int row = 0; row < kMemoryRows; ++row) {
+        const std::string_view line = dump.lines[row];
+        const int y = lineY(l, l.bottomY, kCodeFirstLine + row);
+        drawText(image, l.memoryX, y, line.substr(0, 3), kPanelLabel, f);
+        for (int k = 0; k < kMemoryRowBytes; ++k) {
+            const int address = dump.start + row * kMemoryRowBytes + k;
+            const int x = l.memoryX + (5 + 3 * k) * advance;
+            const std::string_view byte = line.substr(5 + 3 * k, 2);
+            if (address == iAddress) {
+                textBox(image, x, y, 2, f, kPanelHighlight);  // the byte at I: dark on amber
+                drawText(image, x, y, byte, kPanelBackground, f);
+            } else {
+                drawValue(image, x, y, byte, previous && previous->memory[address] != m.memory[address], f);
+            }
+        }
+    }
+}
+
+void drawSprite(Image& image, const DebugLayout& l, const chip8::Chip8& m) {
+    const int f = l.fontScale, cell = l.spriteCell;
+    drawText(image, l.spriteX, l.bottomY, "SPRITE AT I", kPanelHeading, f);
+    const int top = lineY(l, l.bottomY, kCodeFirstLine);
+    fillRect(image, l.spriteX, top, 8 * cell, kSpriteRows * cell, kPixelGap);
+    const int inner = cell >= 4 ? cell - 1 : cell;  // a 1px grid between cells, as on the display
+    for (int row = 0; row < kSpriteRows; ++row) {
+        const std::uint8_t bits = m.memory[(m.i + row) & 0xFFF];
+        for (int col = 0; col < 8; ++col) {
+            const bool on = bits & (0x80 >> col);
+            fillRect(image, l.spriteX + col * cell, top + row * cell, inner, inner, on ? kPixelOn : kPixelOff);
+        }
+    }
+}
+
+void drawStack(Image& image, const DebugLayout& l, const chip8::Chip8& m, const chip8::Chip8* previous) {
+    const int f = l.fontScale, advance = kGlyphAdvance * f;
+    drawText(image, l.stackX, l.bottomY, "STACK", kPanelHeading, f);
+    const int first = std::max(0, m.sp - kStackSlots);  // with more than 8 entries, the deepest 8
+    for (int s = 0; s < kStackSlots; ++s) {
+        const int index = first + s;
+        const int y = lineY(l, l.bottomY, kCodeFirstLine + s);
+        if (index >= m.sp) {
+            drawText(image, l.stackX, y, format("%X  ---", index), kPanelDivider, f);  // empty slot
+            continue;
+        }
+        const bool changed = previous && (index >= previous->sp || previous->stack[index] != m.stack[index]);
+        drawText(image, l.stackX, y, format("%X", index), kPanelLabel, f);
+        drawValue(image, l.stackX + 3 * advance, y, format("%03X", m.stack[index]), changed, f);
+    }
+}
+
+void drawKeypad(Image& image, const DebugLayout& l, const chip8::Chip8& m) {
+    const int f = l.fontScale, size = l.keySize;
+    drawText(image, l.keypadX, l.bottomY, "KEYPAD", kPanelHeading, f);
+    const int top = lineY(l, l.bottomY, kCodeFirstLine);
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            const int key = kKeypadLayout[row][col];
+            const int x = l.keypadX + col * (size + l.keyGap);
+            const int y = top + row * (size + l.keyGap);
+            const bool down = m.keyDown(key);
+            if (down) {
+                fillRect(image, x, y, size, size, kPanelValue);  // pressed: lit key, dark digit
+            } else {
+                fillRect(image, x, y, size, size, kPanelDivider);  // outline
+                fillRect(image, x + f, y + f, size - 2 * f, size - 2 * f, kPanelBackground);
+            }
+            const char digit[2] = {"0123456789ABCDEF"[key], 0};
+            drawText(image, x + (size - kGlyphWidth * f) / 2, y + (size - kGlyphHeight * f) / 2, digit,
+                     down ? kPanelBackground : kPanelLabel, f);
+        }
+    }
 }
 
 }  // namespace
 
-std::vector<std::string> registerLines(const chip8::Chip8& m) {
-    // Two columns: labels at characters 0 and 9, values at 3 and 12.
-    std::vector<std::string> lines = {"REGISTERS", ""};
-    for (int r = 0; r < 8; ++r) {
-        char text[32];
-        std::snprintf(text, sizeof text, "V%X %02X    V%X %02X", r, m.v[r], r + 8, m.v[r + 8]);
-        lines.emplace_back(text);
+std::vector<RegisterField> registerFields(const chip8::Chip8& m, const chip8::Chip8* previous) {
+    // Two columns: labels at characters 0 and 9, values three characters later.
+    std::vector<RegisterField> fields;
+    for (int r = 0; r < 16; ++r) {
+        fields.push_back({2 + r % 8, r < 8 ? 0 : 9, format("V%X", r), format("%02X", m.v[r]),
+                          previous && previous->v[r] != m.v[r]});
     }
-    lines.emplace_back("");
-    lines.push_back(format("PC %03X   I  %03X", m.pc, m.i));
-    lines.push_back(format("OP %04X  SP %02X", m.lastOpcode, m.sp));
-    lines.push_back(format("DT %02X    ST %02X", m.delayTimer, m.soundTimer));
+    fields.push_back({11, 0, "PC", format("%03X", m.pc)});
+    fields.push_back({11, 9, "I", format("%03X", m.i), previous && previous->i != m.i});
+    fields.push_back({12, 0, "OP", format("%04X", m.lastOpcode)});
+    fields.push_back({12, 9, "SP", format("%02X", m.sp), previous && previous->sp != m.sp});
+    fields.push_back({13, 0, "DT", format("%02X", m.delayTimer), previous && previous->delayTimer != m.delayTimer});
+    fields.push_back({13, 9, "ST", format("%02X", m.soundTimer), previous && previous->soundTimer != m.soundTimer});
+    return fields;
+}
+
+std::vector<std::string> registerLines(const chip8::Chip8& m) {
+    std::vector<std::string> lines(kRegisterLines);
+    lines[0] = "REGISTERS";
+    for (const auto& field : registerFields(m)) {
+        std::string& line = lines[field.line];
+        const std::size_t end = static_cast<std::size_t>(field.column) + 3 + field.value.size();
+        if (line.size() < end) line.resize(end, ' ');
+        line.replace(field.column, field.label.size(), field.label);
+        line.replace(field.column + 3, field.value.size(), field.value);
+    }
     return lines;
 }
 
@@ -53,71 +195,74 @@ CodeListing codeListing(const chip8::Chip8& m) {
     for (int k = 0; k < kCodeLines; ++k) {
         const int address = start + 2 * k;
         const auto opcode = static_cast<std::uint16_t>(m.memory[address] << 8 | m.memory[(address + 1) & 0xFFF]);
-        char text[48];
-        std::snprintf(text, sizeof text, "%03X %04X  %s", address, opcode, chip8asm::disassemble(opcode).c_str());
-        listing.lines.emplace_back(text);
+        listing.lines.push_back(format("%03X %04X  %s", address, opcode, chip8asm::disassemble(opcode).c_str()));
     }
     return listing;
 }
 
-DebugLayout debugLayout(int scale) {
-    DebugLayout layout{};
-    layout.fontScale = std::max(1, scale / 5);
-    const int f = layout.fontScale;
-    const int displayWidth = chip8::kDisplayWidth * scale;
-    const int displayHeight = chip8::kDisplayHeight * scale;
-    layout.panelX = displayWidth;
-    layout.textX = displayWidth + 2 * kGlyphAdvance * f;
-    layout.codeX = layout.textX + (kRegisterChars + kColumnGap) * kGlyphAdvance * f;
-    layout.textY = 5 * f;
-    layout.lineHeight = 10 * f;
-    layout.width = displayWidth + kPanelChars * kGlyphAdvance * f;
-    layout.height = std::max(displayHeight, layout.textY + kRegisterLines * layout.lineHeight + 2 * f);
-    return layout;
+MemoryDump memoryDump(const chip8::Chip8& m) {
+    const int rowOfI = (m.i & 0xFFF) / kMemoryRowBytes * kMemoryRowBytes;
+    const int last = static_cast<int>(chip8::kMemorySize) - kMemoryRows * kMemoryRowBytes;
+    MemoryDump dump;
+    dump.start = std::clamp(rowOfI - kMemoryBeforeRows * kMemoryRowBytes, 0, last);
+    for (int row = 0; row < kMemoryRows; ++row) {
+        const int address = dump.start + row * kMemoryRowBytes;
+        std::string line = format("%03X ", address);
+        for (int k = 0; k < kMemoryRowBytes; ++k) line += format(" %02X", m.memory[address + k]);
+        dump.lines.push_back(line);
+    }
+    return dump;
 }
 
-Image renderDebugView(const chip8::Chip8& machine, int scale) {
-    const DebugLayout layout = debugLayout(scale);
-    const int f = layout.fontScale;
-    Image image(layout.width, layout.height, kPanelBackground);
+DebugLayout debugLayout(int scale) {
+    DebugLayout l{};
+    l.fontScale = std::max(1, scale / 5);
+    const int f = l.fontScale, advance = kGlyphAdvance * f;
+    const int displayWidth = chip8::kDisplayWidth * scale;
+    const int displayHeight = chip8::kDisplayHeight * scale;
+    l.lineHeight = 10 * f;
+
+    // Top: the display, then the side panel with the register and code columns.
+    l.panelX = displayWidth;
+    l.textX = displayWidth + 2 * advance;
+    l.codeX = l.textX + (kRegisterChars + kColumnGap) * advance;
+    l.textY = 5 * f;
+    const int topHeight = std::max(displayHeight, l.textY + kRegisterLines * l.lineHeight + 2 * f);
+
+    // Below a divider: memory and the sprite under the display, the stack
+    // under the register column and the keypad under the code column (or
+    // further right when the display is too small for them to fit).
+    l.bottomY = topHeight + f + 5 * f;
+    l.spriteCell = 5 * f;
+    l.keySize = 14 * f;
+    l.keyGap = 3 * f;
+    l.memoryX = 2 * advance;
+    l.spriteX = l.memoryX + (kMemoryChars + kSectionGap) * advance;
+    const int spriteWidth = std::max(8 * l.spriteCell, textWidth("SPRITE AT I", f));
+    l.stackX = std::max(l.textX, l.spriteX + spriteWidth + kSectionGap * advance);
+    l.keypadX = std::max(l.codeX, l.stackX + (kStackChars + kSectionGap) * advance);
+    const int keypadWidth = 4 * l.keySize + 3 * l.keyGap;
+
+    l.width = std::max(displayWidth + kPanelChars * advance, l.keypadX + keypadWidth + 2 * advance);
+    l.height = l.bottomY + kLowerLines * l.lineHeight + 3 * f;
+    return l;
+}
+
+Image renderDebugView(const chip8::Chip8& machine, int scale, const chip8::Chip8* previous) {
+    const DebugLayout l = debugLayout(scale);
+    const int f = l.fontScale;
+    Image image(l.width, l.height, kPanelBackground);
     blit(image, renderDisplay(machine, scale), 0, 0);
-    fillRect(image, layout.panelX, 0, f, layout.height, kPanelDivider);
+    const int dividerY = l.bottomY - 5 * f - f;
+    fillRect(image, l.panelX, 0, f, dividerY, kPanelDivider);
+    fillRect(image, 0, dividerY, l.width, f, kPanelDivider);
 
-    const auto lines = registerLines(machine);
-    for (std::size_t n = 0; n < lines.size(); ++n) {
-        const int y = layout.textY + static_cast<int>(n) * layout.lineHeight;
-        const std::string& line = lines[n];
-        if (n == 0) {
-            drawText(image, layout.textX, y, line, kPanelHeading, f);
-            continue;
-        }
-        // Words alternate label, value; spaces keep their place so columns line up.
-        bool value = false;
-        for (std::size_t c = 0; c < line.size(); ++c) {
-            if (line[c] == ' ') continue;
-            if (c > 0 && line[c - 1] == ' ') value = !value;  // a new word starts
-            const int x = layout.textX + static_cast<int>(c) * kGlyphAdvance * f;
-            drawText(image, x, y, std::string_view(&line[c], 1), value ? kPanelValue : kPanelLabel, f);
-        }
-    }
-
-    // The code column: its heading level with REGISTERS, the listing level with V0.
-    drawText(image, layout.codeX, layout.textY, "CODE", kPanelHeading, f);
-    const CodeListing listing = codeListing(machine);
-    const int advance = kGlyphAdvance * f;
-    for (int k = 0; k < static_cast<int>(listing.lines.size()); ++k) {
-        const std::string& line = listing.lines[k];
-        const int y = layout.textY + (kCodeFirstLine + k) * layout.lineHeight;
-        if (k == listing.current) {
-            // The instruction at PC: dark text on an amber bar.
-            fillRect(image, layout.codeX - 3 * f, y - 2 * f, kCodeChars * advance + 4 * f, 11 * f, kPanelHighlight);
-            drawText(image, layout.codeX, y, line, kPanelBackground, f);
-            continue;
-        }
-        // Address and opcode dim, the instruction bright.
-        drawText(image, layout.codeX, y, std::string_view(line).substr(0, 8), kPanelLabel, f);
-        drawText(image, layout.codeX + 10 * advance, y, std::string_view(line).substr(10), kPanelValue, f);
-    }
+    drawRegisters(image, l, machine, previous);
+    drawCode(image, l, machine);
+    drawMemory(image, l, machine, previous);
+    drawSprite(image, l, machine);
+    drawStack(image, l, machine, previous);
+    drawKeypad(image, l, machine);
     return image;
 }
 

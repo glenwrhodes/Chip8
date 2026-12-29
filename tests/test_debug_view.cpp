@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Tiny Moosh Games Inc.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <string>
+#include <vector>
 
 #include "core/chip8.h"
 #include "gfx/debug_view.h"
@@ -155,4 +157,81 @@ TEST_CASE("--view screen is the plain display, so existing frames don't change")
     CHECK(gfx::parseView("debug", view));
     CHECK(view == gfx::View::Debug);
     CHECK_FALSE(gfx::parseView("nope", view));
+}
+
+TEST_CASE("registers that differ from the previous picture are marked changed, except PC and the opcode") {
+    chip8::Chip8 before, now;
+    now.v[3] = 7;
+    now.i = 0x300;
+    now.delayTimer = 9;
+    now.pc = 0x204;
+    now.lastOpcode = 0x6307;
+    std::vector<std::string> changed;
+    for (const auto& field : gfx::registerFields(now, &before)) {
+        if (field.changed) changed.push_back(field.label);
+    }
+    CHECK(changed == std::vector<std::string>{"V3", "I", "DT"});
+    for (const auto& field : gfx::registerFields(now)) CHECK_FALSE(field.changed);  // no previous picture
+}
+
+TEST_CASE("the memory dump shows 8 rows of 8 bytes from two rows above I, kept inside memory") {
+    chip8::Chip8 m;
+    m.memory[0x211] = 0xAB;
+    m.i = 0x211;
+    auto dump = gfx::memoryDump(m);
+    CHECK(dump.start == 0x200);
+    REQUIRE(dump.lines.size() == gfx::kMemoryRows);
+    CHECK(dump.lines[2] == "210  00 AB 00 00 00 00 00 00");
+    m.i = 0x003;
+    CHECK(gfx::memoryDump(m).start == 0x000);
+    m.i = 0xFFF;
+    CHECK(gfx::memoryDump(m).start == 0x1000 - 64);
+}
+
+TEST_CASE("the lower sections show the sprite at I, the byte at I, what changed, the stack and the keys down") {
+    chip8::Chip8 before;
+    chip8::Chip8 m = before;
+    m.i = 0x211;
+    m.memory[0x211] = 0x81;  // sprite row 0: leftmost and rightmost pixels
+    m.memory[0x205] = 0x42;  // written this frame
+    m.v[3] = 1;              // changed this frame
+    m.stack[0] = 0x3EC;      // a call this frame
+    m.sp = 1;
+    m.setKey(5, true);
+    const auto image = gfx::renderDebugView(m, 10, &before);
+    const auto l = gfx::debugLayout(10);
+    const int f = l.fontScale, advance = gfx::kGlyphAdvance * f;
+    const int firstLine = l.bottomY + gfx::kCodeFirstLine * l.lineHeight;
+
+    // Sprite preview: row 0 of the sprite at I is 1000 0001.
+    for (int col = 0; col < 8; ++col) {
+        const bool on = col == 0 || col == 7;
+        CHECK(image.at(l.spriteX + col * l.spriteCell, firstLine) == (on ? gfx::kPixelOn : gfx::kPixelOff));
+    }
+    CHECK(image.at(l.spriteX, firstLine + l.spriteCell) == gfx::kPixelOff);  // row 1 is 00
+
+    // Memory: the byte at I (row 2, byte 1) has the amber box; 205 (row 0, byte 5) changed; 206 didn't.
+    auto byteBox = [&](int row, int k) {
+        return image.at(l.memoryX + (5 + 3 * k) * advance - f, firstLine + row * l.lineHeight - f);
+    };
+    CHECK(byteBox(2, 1) == gfx::kPanelHighlight);
+    CHECK(byteBox(0, 5) == gfx::kPanelChangedBox);
+    CHECK(byteBox(0, 6) == gfx::kPanelBackground);
+
+    // Registers: V3 changed, V4 didn't.
+    auto valueBox = [&](int line) { return image.at(l.textX + 3 * advance - f, l.textY + line * l.lineHeight - f); };
+    CHECK(valueBox(5) == gfx::kPanelChangedBox);
+    CHECK(valueBox(6) == gfx::kPanelBackground);
+
+    // Stack: the new entry, boxed as changed.
+    CHECK(showsText(image, l.stackX + 3 * advance, firstLine, "3EC", f, gfx::kPanelChangedBox));
+
+    // Keypad: 5 (row 1, column 1 on the VIP's layout) is lit, 6 isn't.
+    const int key5x = l.keypadX + l.keySize + l.keyGap, key5y = firstLine + l.keySize + l.keyGap;
+    CHECK(image.at(key5x + 1, key5y + 1) == gfx::kPanelValue);
+    CHECK(image.at(key5x + l.keySize + l.keyGap + 1, key5y + 1) == gfx::kPanelDivider);
+
+    // Without a previous picture nothing is boxed as changed.
+    const auto plain = gfx::renderDebugView(m, 10);
+    CHECK(std::count(plain.pixels.begin(), plain.pixels.end(), gfx::kPanelChangedBox) == 0);
 }
