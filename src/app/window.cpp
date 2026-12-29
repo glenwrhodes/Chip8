@@ -1,0 +1,191 @@
+// Copyright (c) 2026 Tiny Moosh Games Inc.
+#define SDL_MAIN_HANDLED
+#include "app/window.h"
+
+#include <SDL.h>
+
+#include <atomic>
+#include <cstdio>
+#include <vector>
+
+#include "app/keymap.h"
+#include "app/tone.h"
+#include "gfx/png.h"
+#include "gfx/screen.h"
+
+namespace frontend {
+
+namespace {
+
+constexpr double kFrameSeconds = 1.0 / 60.0;
+constexpr double kMaxCatchUpSeconds = 0.25;  // after a stall, don't race to catch up
+
+// Plays the square wave on SDL's audio thread while `on` is set.
+class Beeper {
+public:
+    ~Beeper() {
+        if (device_ != 0) SDL_CloseAudioDevice(device_);
+    }
+
+    bool open() {
+        SDL_AudioSpec want{};
+        want.freq = 44100;
+        want.format = AUDIO_S16SYS;
+        want.channels = 1;
+        want.samples = 256;  // ~6 ms: the beep starts and stops close to the sound timer
+        want.callback = &Beeper::callback;
+        want.userdata = this;
+        SDL_AudioSpec have{};
+        device_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);  // SDL converts if the device differs
+        if (device_ == 0) return false;
+        wave_ = SquareWave(have.freq);
+        SDL_PauseAudioDevice(device_, 0);
+        return true;
+    }
+
+    void set(bool on) { on_.store(on); }
+
+private:
+    static void SDLCALL callback(void* userdata, Uint8* stream, int length) {
+        auto* self = static_cast<Beeper*>(userdata);
+        self->wave_.fill(reinterpret_cast<std::int16_t*>(stream), length / 2, self->on_.load());
+    }
+
+    SDL_AudioDeviceID device_ = 0;
+    SquareWave wave_{44100};
+    std::atomic<bool> on_{false};
+};
+
+// SDL objects, released in reverse order.
+struct Sdl {
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+    SDL_Texture* texture = nullptr;
+    ~Sdl() {
+        if (texture) SDL_DestroyTexture(texture);
+        if (renderer) SDL_DestroyRenderer(renderer);
+        if (window) SDL_DestroyWindow(window);
+        SDL_Quit();
+    }
+};
+
+bool saveScreenshot(SDL_Renderer* renderer, const std::string& path) {
+    int w = 0, h = 0;
+    SDL_GetRendererOutputSize(renderer, &w, &h);
+    gfx::Image image(w, h);
+    if (SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_RGB888, image.pixels.data(), w * 4) != 0) {
+        std::fprintf(stderr, "error: cannot read the window's pixels: %s\n", SDL_GetError());
+        return false;
+    }
+    for (auto& p : image.pixels) p &= 0xFFFFFF;
+    if (!gfx::writePng(path, image)) {
+        std::fprintf(stderr, "error: cannot write %s\n", path.c_str());
+        return false;
+    }
+    std::printf("saved the window's picture (%dx%d) to %s\n", w, h, path.c_str());
+    return true;
+}
+
+}  // namespace
+
+int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOptions& options) {
+    SDL_SetMainReady();
+    Sdl sdl;
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
+        std::fprintf(stderr, "error: cannot start SDL: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    Beeper beeper;
+    if (!options.mute) {
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0 || !beeper.open()) {
+            std::fprintf(stderr, "warning: no sound: %s\n", SDL_GetError());
+        }
+    }
+
+    const int width = chip8::kDisplayWidth * options.scale;
+    const int height = chip8::kDisplayHeight * options.scale;
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");  // keep pixels sharp when the window is resized
+    sdl.window = SDL_CreateWindow(options.title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
+                                  SDL_WINDOW_RESIZABLE);
+    if (!sdl.window) {
+        std::fprintf(stderr, "error: cannot open a window: %s\n", SDL_GetError());
+        return 1;
+    }
+    sdl.renderer = SDL_CreateRenderer(sdl.window, -1, SDL_RENDERER_PRESENTVSYNC);
+    if (!sdl.renderer) sdl.renderer = SDL_CreateRenderer(sdl.window, -1, 0);
+    if (!sdl.renderer) {
+        std::fprintf(stderr, "error: cannot draw in the window: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_RenderSetLogicalSize(sdl.renderer, width, height);  // letterbox, keep the 2:1 shape
+    sdl.texture = SDL_CreateTexture(sdl.renderer, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, width, height);
+    if (!sdl.texture) {
+        std::fprintf(stderr, "error: cannot create the screen texture: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    const double counterHz = static_cast<double>(SDL_GetPerformanceFrequency());
+    const Uint64 start = SDL_GetPerformanceCounter();
+    Uint64 last = start;
+    double pending = 0.0;  // emulated time owed, in seconds
+    int frame = 0;
+    int exitCode = 0;
+    bool running = true;
+    bool halted = false;
+
+    while (running) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_QUIT) running = false;
+            if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
+                if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE) running = false;
+                const int key = keypadKeyFor(event.key.keysym.scancode);
+                if (key >= 0 && !event.key.repeat) machine.setKey(key, event.type == SDL_KEYDOWN);
+            }
+        }
+
+        // Run as many 60 Hz frames as real time has passed.
+        const Uint64 now = SDL_GetPerformanceCounter();
+        pending += static_cast<double>(now - last) / counterHz;
+        last = now;
+        if (pending > kMaxCatchUpSeconds) pending = kMaxCatchUpSeconds;
+        const bool limited = options.frameLimit > 0;
+        while (pending >= kFrameSeconds && !halted && !(limited && frame >= options.frameLimit)) {
+            pending -= kFrameSeconds;
+            input.apply(frame, machine);
+            const auto result = machine.runFrame();
+            ++frame;
+            if (result != chip8::StepResult::Ok) {
+                std::fprintf(stderr, "error: frame %d: %s, opcode %04X at %03X; stopped\n", frame - 1,
+                             chip8::describe(result), machine.lastOpcode, (machine.pc - 2) & 0xFFF);
+                SDL_SetWindowTitle(sdl.window, (options.title + " - stopped").c_str());
+                halted = true;
+                exitCode = 1;
+            }
+        }
+        beeper.set(!halted && machine.soundTimer > 0);
+
+        // Draw the same image the PNG frames use.
+        const gfx::Image image = gfx::renderDisplay(machine, options.scale);
+        SDL_UpdateTexture(sdl.texture, nullptr, image.pixels.data(), image.width * 4);
+        SDL_SetRenderDrawColor(sdl.renderer, 0, 0, 0, 255);
+        SDL_RenderClear(sdl.renderer);
+        SDL_RenderCopy(sdl.renderer, sdl.texture, nullptr, nullptr);
+
+        const bool done = limited && (frame >= options.frameLimit || halted);
+        if (done) {
+            if (!options.screenshot.empty() && !saveScreenshot(sdl.renderer, options.screenshot)) exitCode = 1;
+            running = false;
+        }
+        SDL_RenderPresent(sdl.renderer);
+        if (pending < kFrameSeconds) SDL_Delay(1);  // don't spin while waiting for the next frame
+    }
+    beeper.set(false);
+    const double seconds = static_cast<double>(SDL_GetPerformanceCounter() - start) / counterHz;
+    std::printf("window closed after %d frames in %.2f s (%.1f frames/s)\n", frame, seconds,
+                seconds > 0 ? frame / seconds : 0.0);
+    return exitCode;
+}
+
+}  // namespace frontend

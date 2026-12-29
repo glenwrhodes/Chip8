@@ -2,20 +2,29 @@
 // Copyright (c) 2026 Tiny Moosh Games Inc.
 //
 // Usage:
-//   chip8 [options] --check        run headless and exit
-//   chip8 [options] --frames DIR [--count N] [--scale S]
-//                                  save N frames of the display as PNGs
+//   chip8 [ROM] [options]          play in a window (the ROM file, or a built-in demo)
+//   chip8 [ROM] [options] --check  run headless and exit; no window
+//   chip8 [ROM] [options] --frames DIR
+//                                  save every frame of the display as a PNG; no window
 // Options:
-//   --demo NAME     built-in program: digits (default), bounce, counter, ship, selftest
-//   --input FILE    keypad script, e.g. "frame 120: press 6" (see core/input_script.h)
-//   --seed N        seed for the random opcode (CXNN); runs with the same seed are identical
+//   --demo NAME       built-in program: digits (default), bounce, counter, ship, selftest
+//   --input FILE      keypad script, e.g. "frame 120: press 6" (see core/input_script.h)
+//   --seed N          seed for the random opcode (CXNN); runs with the same seed are identical
+//   --count N         frames to run (window: quit after N frames)
+//   --scale S         pixels per CHIP-8 pixel (default 10)
+//   --mute            window: no sound
+//   --screenshot PNG  window, with --count: save the window's picture when it quits
 //
-// Both modes run the demo's own frame count (60 for most; the self-test needs
-// longer), or until the input script ends. A program that keeps its test
-// results at a "results" label with a RESULT_COUNT constant (the self-test)
-// gets them reported; --check then fails if any test failed.
+// Keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V. Esc quits.
+//
+// Headless runs use the demo's own frame count (60 for most; the self-test
+// needs longer) and its default input script, or until the input script ends.
+// A program that keeps its test results at a "results" label with a
+// RESULT_COUNT constant (the self-test) gets them reported; --check then fails
+// if any test failed.
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -26,6 +35,8 @@
 #include <string_view>
 #include <vector>
 
+#include "app/rom_file.h"
+#include "app/window.h"
 #include "asm/assembler.h"
 #include "core/chip8.h"
 #include "core/demo_programs.h"
@@ -40,11 +51,18 @@ using chip8::kInstructionsPerFrame;
 struct Options {
     bool check = false;
     const chip8::Demo* demo = &chip8::kDemos[0];
+    bool demoGiven = false;
+    std::string romPath;
     std::string framesDir;
     std::string inputFile;
     std::uint32_t seed = chip8::kDefaultSeed;
-    int frameCount = 0;  // 0: the demo's default
+    bool seedGiven = false;
+    int frameCount = 0;  // 0: the demo's default (headless) or no limit (window)
     int scale = 10;
+    bool mute = false;
+    std::string screenshot;
+
+    bool headless() const { return check || !framesDir.empty(); }
 };
 
 // The program to run, plus its symbols if it was assembled.
@@ -56,9 +74,12 @@ struct Program {
 void printUsage() {
     std::fprintf(stderr,
                  "Chip8 - a CHIP-8 emulator. Copyright (c) 2026 Tiny Moosh Games Inc.\n"
-                 "usage: chip8 [options] --check\n"
-                 "       chip8 [options] --frames DIR [--count N] [--scale S]\n"
-                 "options: --demo NAME   --input SCRIPT   --seed N\n"
+                 "usage: chip8 [ROM] [options]              play in a window\n"
+                 "       chip8 [ROM] [options] --check      run headless and exit\n"
+                 "       chip8 [ROM] [options] --frames DIR save each frame as a PNG\n"
+                 "options: --demo NAME  --input SCRIPT  --seed N  --count N  --scale S\n"
+                 "         --mute  --screenshot PNG (window, with --count)\n"
+                 "keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V   Esc quits\n"
                  "demos:");
     for (const auto& demo : chip8::kDemos) {
         std::fprintf(stderr, " %.*s", static_cast<int>(demo.name.size()), demo.name.data());
@@ -86,6 +107,7 @@ bool parseArgs(int argc, char** argv, Options& opts) {
             opts.check = true;
         } else if (arg == "--demo" && hasValue) {
             opts.demo = findDemo(argv[++a]);
+            opts.demoGiven = true;
             if (!opts.demo) {
                 std::fprintf(stderr, "error: no demo called '%s'\n", argv[a]);
                 return false;
@@ -96,18 +118,43 @@ bool parseArgs(int argc, char** argv, Options& opts) {
             opts.inputFile = argv[++a];
         } else if (arg == "--seed" && hasValue) {
             opts.seed = static_cast<std::uint32_t>(std::strtoul(argv[++a], nullptr, 0));
+            opts.seedGiven = true;
         } else if (arg == "--count") {
             if (!nextInt(opts.frameCount)) return false;
         } else if (arg == "--scale") {
             if (!nextInt(opts.scale)) return false;
+        } else if (arg == "--mute") {
+            opts.mute = true;
+        } else if (arg == "--screenshot" && hasValue) {
+            opts.screenshot = argv[++a];
+        } else if (!arg.starts_with("--") && opts.romPath.empty()) {
+            opts.romPath = argv[a];
         } else {
+            std::fprintf(stderr, "error: don't understand '%s'\n", argv[a]);
             return false;
         }
     }
-    return opts.check || !opts.framesDir.empty();
+    if (!opts.romPath.empty() && opts.demoGiven) {
+        std::fprintf(stderr, "error: give either a ROM file or --demo, not both\n");
+        return false;
+    }
+    if (!opts.screenshot.empty() && (opts.headless() || opts.frameCount == 0)) {
+        std::fprintf(stderr, "error: --screenshot is for the window, together with --count\n");
+        return false;
+    }
+    return true;
 }
 
-bool loadProgram(const chip8::Demo& demo, Program& program) {
+bool loadProgram(const Options& opts, Program& program) {
+    if (!opts.romPath.empty()) {
+        std::string error;
+        if (!frontend::loadRomFile(opts.romPath, program.bytes, error)) {
+            std::fprintf(stderr, "error: %s\n", error.c_str());
+            return false;
+        }
+        return true;
+    }
+    const chip8::Demo& demo = *opts.demo;
     if (demo.source.empty()) {
         program.bytes.assign(demo.program.begin(), demo.program.end());
         return true;
@@ -137,8 +184,8 @@ bool loadScript(const Options& opts, chip8::InputScript& script) {
         buffer << file.rdbuf();
         text = buffer.str();
         name = opts.inputFile;
-    } else {
-        text = opts.demo->defaultInput;
+    } else if (opts.headless() && opts.romPath.empty()) {
+        text = opts.demo->defaultInput;  // in the window, the player has the keyboard instead
     }
     std::string error;
     if (!chip8::parseInputScript(text, script, error)) {
@@ -237,10 +284,14 @@ int main(int argc, char** argv) {
     }
 
     Program program;
-    if (!loadProgram(*opts.demo, program)) return 1;
+    if (!loadProgram(opts, program)) return 1;
     chip8::InputScript script;
     if (!loadScript(opts, script)) return 2;
 
+    // Headless runs are reproducible; a game in the window gets fresh random numbers.
+    if (!opts.headless() && !opts.seedGiven) {
+        opts.seed = static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    }
     chip8::Chip8 machine;
     machine.seedRandom(opts.seed);
     if (!machine.loadProgram(program.bytes)) {
@@ -249,5 +300,18 @@ int main(int argc, char** argv) {
     }
 
     if (opts.check) return runCheck(machine, program, script, opts);
-    return runFrames(machine, program, script, opts);
+    if (!opts.framesDir.empty()) return runFrames(machine, program, script, opts);
+
+    frontend::WindowOptions window;
+    const std::string name = opts.romPath.empty() ? std::string(opts.demo->name)
+                                                  : std::filesystem::path(opts.romPath).filename().string();
+    window.title = "Chip8 - " + name;
+    window.scale = opts.scale;
+    window.frameLimit = opts.frameCount;
+    window.screenshot = opts.screenshot;
+    window.mute = opts.mute;
+    chip8::InputPlayer input(script);
+    const int code = frontend::runWindow(machine, input, window);
+    reportResults(machine, program);
+    return code;
 }
