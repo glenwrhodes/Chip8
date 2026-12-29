@@ -86,9 +86,24 @@ bool saveScreenshot(SDL_Renderer* renderer, const std::string& path) {
     return true;
 }
 
+// Debugger keys; returns false for keys that aren't one of them.
+bool debuggerKey(SDL_Scancode key, chip8::Chip8& machine, chip8::Debugger& debugger) {
+    switch (key) {
+        case SDL_SCANCODE_SPACE:
+        case SDL_SCANCODE_F5: debugger.togglePause(); return true;
+        case SDL_SCANCODE_N:
+        case SDL_SCANCODE_F10: debugger.pause(); debugger.step(); return true;
+        case SDL_SCANCODE_M:
+        case SDL_SCANCODE_F11: debugger.pause(); debugger.stepFrame(); return true;
+        case SDL_SCANCODE_F9: debugger.toggleBreakpoint(machine.pc); return true;
+        default: return false;
+    }
+}
+
 }  // namespace
 
-int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOptions& options) {
+int runWindow(chip8::Chip8& machine, chip8::Debugger& debugger, chip8::InputPlayer& input,
+              const WindowOptions& options) {
     SDL_SetMainReady();
     Sdl sdl;
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
@@ -104,7 +119,7 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
     }
 
     // The view's size doesn't change while it runs, so the first picture sets the window's size.
-    const gfx::Image first = gfx::renderView(options.view, machine, options.scale);
+    const gfx::Image first = gfx::renderView(options.view, machine, options.scale, nullptr, &debugger);
     const int width = first.width;
     const int height = first.height;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");  // keep pixels sharp when the window is resized
@@ -135,7 +150,8 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
     int exitCode = 0;
     bool running = true;
     bool halted = false;
-    chip8::Chip8 previous = machine;  // as it was before the frames last shown ran
+    chip8::Chip8 previous = machine;  // as it was before the instructions last shown ran
+    bool shownPaused = false;          // what the title says
 
     while (running) {
         SDL_Event event;
@@ -143,6 +159,10 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
             if (event.type == SDL_QUIT) running = false;
             if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
                 if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE) running = false;
+                if (event.type == SDL_KEYDOWN && !event.key.repeat &&
+                    debuggerKey(event.key.keysym.scancode, machine, debugger)) {
+                    continue;
+                }
                 const int key = keypadKeyFor(event.key.keysym.scancode);
                 if (key >= 0 && !event.key.repeat) machine.setKey(key, event.type == SDL_KEYDOWN);
             }
@@ -155,11 +175,13 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
         if (pending > kMaxCatchUpSeconds) pending = kMaxCatchUpSeconds;
         const bool limited = options.frameLimit > 0;
         const chip8::Chip8 before = machine;
-        const int framesBefore = frame;
+        const long long executed = debugger.executed();
         while (pending >= kFrameSeconds && !halted && !(limited && frame >= options.frameLimit)) {
             pending -= kFrameSeconds;
-            input.apply(frame, machine);
-            const auto result = machine.runFrame();
+            input.apply(frame, machine, &debugger);
+            const int hits = debugger.breakHits();
+            const auto result = debugger.tick();
+            if (debugger.breakHits() != hits) std::printf("frame %d: %s\n", frame, chip8::describeBreak(machine).c_str());
             ++frame;
             if (result != chip8::StepResult::Ok) {
                 std::fprintf(stderr, "error: frame %d: %s, opcode %04X at %03X; stopped\n", frame - 1,
@@ -169,11 +191,15 @@ int runWindow(chip8::Chip8& machine, chip8::InputPlayer& input, const WindowOpti
                 exitCode = 1;
             }
         }
-        beeper.set(!halted && machine.soundTimer > 0);
-        if (frame != framesBefore) previous = before;  // keep the highlights until new frames run
+        beeper.set(!halted && !debugger.paused() && machine.soundTimer > 0);
+        if (debugger.executed() != executed) previous = before;  // keep the highlights until more runs
+        if (!halted && debugger.paused() != shownPaused) {
+            shownPaused = debugger.paused();
+            SDL_SetWindowTitle(sdl.window, (options.title + (shownPaused ? " - paused" : "")).c_str());
+        }
 
         // Draw the same image the PNG frames use.
-        const gfx::Image image = gfx::renderView(options.view, machine, options.scale, &previous);
+        const gfx::Image image = gfx::renderView(options.view, machine, options.scale, &previous, &debugger);
         SDL_UpdateTexture(sdl.texture, nullptr, image.pixels.data(), image.width * 4);
         SDL_SetRenderDrawColor(sdl.renderer, 0, 0, 0, 255);
         SDL_RenderClear(sdl.renderer);

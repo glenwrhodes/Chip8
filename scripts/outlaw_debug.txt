@@ -1,0 +1,16 @@
+# Films the debugger stepping through Outlaw: the game runs for 3 seconds,
+# stops at a breakpoint in the routine that moves the outlaw, then runs it one
+# instruction at a time (4 a second), so you see I change, SPRITE AT I show
+# the outlaw, the first DRW erase him and the second draw him again.
+#   chip8 roms/outlaw.ch8 --input scripts/outlaw_debug.txt --view debug --frames frames/outlaw_debug
+#
+# The routine (380-396): LD I, 0x235 / ADD I, V6 point I at the outlaw's
+# sprite, DRW V8, V7, 12 erases him, three LDs move him, then the same LD I /
+# ADD I / DRW draw him in his new place, and RET goes back to the main loop.
+
+frame 180: break 384            # LD I, 0x235: the run pauses here at once
+frame 200: step 12 every 15     # one instruction every quarter second, frames 200-365
+frame 400: step frame           # the rest of that 60 Hz frame in one go
+frame 440: clear 384
+frame 450: run                  # and the game carries on
+frame 540: end

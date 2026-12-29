@@ -16,7 +16,8 @@ constexpr int kRegisterLines = 14;  // heading, blank, V0-VF in 8 rows, blank, 3
 constexpr int kRegisterChars = 15;  // the longest register line
 constexpr int kColumnGap = 3;       // characters between the register and code columns
 constexpr int kCodeChars = 24;      // "2A4 D015  DRW VA, VB, 15"
-constexpr int kCodeBefore = 4;      // instructions shown above the one at PC
+constexpr int kCodeFirstBarLine = 2;  // the bar moves down lines 2-9 of the listing, then it pages on
+constexpr int kCodePage = 8;
 // Two characters of margin, the two columns, two characters of margin.
 constexpr int kPanelChars = 2 + kRegisterChars + kColumnGap + kCodeChars + 2;
 
@@ -57,13 +58,30 @@ void drawRegisters(Image& image, const DebugLayout& l, const chip8::Chip8& m, co
     }
 }
 
-void drawCode(Image& image, const DebugLayout& l, const chip8::Chip8& m) {
+void drawCode(Image& image, const DebugLayout& l, const chip8::Chip8& m, const chip8::Debugger* debugger) {
     const int f = l.fontScale, advance = kGlyphAdvance * f;
     drawText(image, l.codeX, l.textY, "CODE", kPanelHeading, f);
+
+    // The run's status, at the right-hand end of the heading line.
+    const std::string status = debugStatus(debugger);
+    if (!status.empty()) {
+        const int x = l.codeX + (kCodeChars - static_cast<int>(status.size())) * advance;
+        if (status == "RUNNING") {
+            drawText(image, x, l.textY, status, kPanelLabel, f);
+        } else {
+            textBox(image, x, l.textY, static_cast<int>(status.size()), f, status == "BREAK" ? kPanelBreak : kPanelChangedBox);
+            drawText(image, x, l.textY, status, kPanelChangedText, f);
+        }
+    }
+
     const CodeListing listing = codeListing(m);
     for (int k = 0; k < static_cast<int>(listing.lines.size()); ++k) {
         const std::string_view line = listing.lines[k];
         const int y = lineY(l, l.textY, kCodeFirstLine + k);
+        if (debugger && debugger->hasBreakpoint(static_cast<std::uint16_t>(listing.start + 2 * k))) {
+            // A red square in the gap between the columns.
+            fillRect(image, l.codeX - 2 * advance, y + f, 5 * f, 5 * f, kPanelBreak);
+        }
         if (k == listing.current) {
             // The instruction at PC: dark text on an amber bar.
             fillRect(image, l.codeX - 3 * f, y - 2 * f, kCodeChars * advance + 4 * f, 11 * f, kPanelHighlight);
@@ -186,11 +204,15 @@ std::vector<std::string> registerLines(const chip8::Chip8& m) {
 }
 
 CodeListing codeListing(const chip8::Chip8& m) {
-    // Two bytes per line from a little before PC, kept inside memory.
+    // Two bytes per line, in pages: as PC moves on one instruction the bar
+    // moves down a line, and after 8 lines the listing moves on 8, so there
+    // are always two lines above the bar and two below. Kept inside memory.
     const int pc = m.pc & 0xFFF;
+    const int barLine = kCodeFirstBarLine + (pc >> 1) % kCodePage;
     const int last = static_cast<int>(chip8::kMemorySize) - 2 * kCodeLines;
-    const int start = std::clamp(pc - 2 * kCodeBefore, 0, last);
+    const int start = std::clamp(pc - 2 * barLine, 0, last);
     CodeListing listing;
+    listing.start = start;
     listing.current = (pc - start) / 2;
     for (int k = 0; k < kCodeLines; ++k) {
         const int address = start + 2 * k;
@@ -248,7 +270,14 @@ DebugLayout debugLayout(int scale) {
     return l;
 }
 
-Image renderDebugView(const chip8::Chip8& machine, int scale, const chip8::Chip8* previous) {
+std::string debugStatus(const chip8::Debugger* debugger) {
+    if (!debugger) return "";
+    if (!debugger->paused()) return "RUNNING";
+    return debugger->atBreakpoint() ? "BREAK" : "PAUSED";
+}
+
+Image renderDebugView(const chip8::Chip8& machine, int scale, const chip8::Chip8* previous,
+                      const chip8::Debugger* debugger) {
     const DebugLayout l = debugLayout(scale);
     const int f = l.fontScale;
     Image image(l.width, l.height, kPanelBackground);
@@ -258,7 +287,7 @@ Image renderDebugView(const chip8::Chip8& machine, int scale, const chip8::Chip8
     fillRect(image, 0, dividerY, l.width, f, kPanelDivider);
 
     drawRegisters(image, l, machine, previous);
-    drawCode(image, l, machine);
+    drawCode(image, l, machine, debugger);
     drawMemory(image, l, machine, previous);
     drawSprite(image, l, machine);
     drawStack(image, l, machine, previous);

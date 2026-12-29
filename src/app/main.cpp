@@ -18,11 +18,15 @@
 //   --quirk Q=on|off  one quirk (see core/settings.h)
 //   --speed N         instructions per frame (default 12)
 //   --view V          what to show: screen (default) or debug (registers, code, memory, stack, keypad)
+//   --break ADDR      pause just before the instruction at ADDR (hex) runs; may be repeated
 //
 // A ROM can carry its settings in a file next to it with the same name and a
 // .cfg extension (game.ch8 -> game.cfg); options on the command line win.
 //
 // Keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V. Esc quits.
+// Debugger keys (window): Space or F5 pause/run, N or F10 one instruction,
+// M or F11 to the end of the frame, F9 breakpoint at PC on/off.
+// Input scripts can pause, step and set breakpoints too (see core/input_script.h).
 //
 // Headless runs use the demo's own frame count (60 for most; the self-test
 // needs longer) and its default input script, or until the input script ends.
@@ -46,6 +50,7 @@
 #include "app/window.h"
 #include "asm/assembler.h"
 #include "core/chip8.h"
+#include "core/debugger.h"
 #include "core/demo_programs.h"
 #include "core/input_script.h"
 #include "core/settings.h"
@@ -70,6 +75,7 @@ struct Options {
     bool mute = false;
     std::string screenshot;
     gfx::View view = gfx::View::Screen;
+    std::vector<std::uint16_t> breakpoints;
     std::vector<std::pair<std::string, std::string>> settings;  // from the command line, in order
 
     bool headless() const { return check || !framesDir.empty(); }
@@ -89,8 +95,9 @@ void printUsage() {
                  "       chip8 [ROM] [options] --frames DIR save each frame as a PNG\n"
                  "options: --demo NAME  --input SCRIPT  --seed N  --count N  --scale S\n"
                  "         --mute  --screenshot PNG (window, with --count)\n"
-                 "         --view screen|debug  --quirks vip|octo  --quirk NAME=on|off  --speed N\n"
+                 "         --view screen|debug  --break ADDR  --quirks vip|octo  --quirk NAME=on|off  --speed N\n"
                  "keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V   Esc quits\n"
+                 "debugger: Space/F5 pause/run  N/F10 step  M/F11 step frame  F9 breakpoint at PC\n"
                  "demos:");
     for (const auto& demo : chip8::kDemos) {
         std::fprintf(stderr, " %.*s", static_cast<int>(demo.name.size()), demo.name.data());
@@ -144,6 +151,13 @@ bool parseArgs(int argc, char** argv, Options& opts) {
                              static_cast<int>(gfx::kViewNames.size()), gfx::kViewNames.data());
                 return false;
             }
+        } else if (arg == "--break" && hasValue) {
+            const unsigned long address = std::strtoul(argv[++a], nullptr, 16);
+            if (address > 0xFFF) {
+                std::fprintf(stderr, "error: --break wants an address 0-FFF in hex\n");
+                return false;
+            }
+            opts.breakpoints.push_back(static_cast<std::uint16_t>(address));
         } else if (arg == "--quirks" && hasValue) {
             opts.settings.emplace_back("quirks", argv[++a]);
         } else if (arg == "--speed" && hasValue) {
@@ -249,17 +263,20 @@ bool loadScript(const Options& opts, chip8::InputScript& script) {
     return true;
 }
 
-// Applies this frame's scripted input, then runs one 60 Hz frame.
+// Applies this frame's scripted input and debugger commands, then runs one
+// tick (a 60 Hz frame while running). Says so when a breakpoint stops the run.
 // Returns false (and says why) if the program hits an error.
-bool runFrame(chip8::Chip8& machine, chip8::InputPlayer& input, int frame) {
-    input.apply(frame, machine);
-    const auto result = machine.runFrame();
+bool runTick(chip8::Chip8& machine, chip8::Debugger& debugger, chip8::InputPlayer& input, int frame) {
+    input.apply(frame, machine, &debugger);
+    const int hits = debugger.breakHits();
+    const auto result = debugger.tick();
     if (result != chip8::StepResult::Ok) {
         // PC has already moved past the failed instruction.
         std::fprintf(stderr, "error: frame %d: %s, opcode %04X at %03X\n", frame, chip8::describe(result),
                      machine.lastOpcode, (machine.pc - 2) & 0xFFF);
         return false;
     }
+    if (debugger.breakHits() != hits) std::printf("frame %d: %s\n", frame, chip8::describeBreak(machine).c_str());
     return true;
 }
 
@@ -293,18 +310,20 @@ int frameCount(const Options& opts, const chip8::InputScript& script) {
     return std::max(opts.demo->defaultFrames, script.lastFrame() + 1);
 }
 
-int runCheck(chip8::Chip8& machine, const Program& program, const chip8::InputScript& script, const Options& opts) {
+int runCheck(chip8::Chip8& machine, chip8::Debugger& debugger, const Program& program,
+             const chip8::InputScript& script, const Options& opts) {
     const int frames = frameCount(opts, script);
     chip8::InputPlayer input(script);
     for (int f = 0; f < frames; ++f) {
-        if (!runFrame(machine, input, f)) return 1;
+        if (!runTick(machine, debugger, input, f)) return 1;
     }
     std::printf("check ok: %d frames at %d instructions each, %zu key events, %d pixels lit, PC=%03X\n", frames,
                 machine.instructionsPerFrame, script.events.size(), litPixels(machine), machine.pc);
     return reportResults(machine, program) ? 0 : 1;
 }
 
-int runFrames(chip8::Chip8& machine, const Program& program, const chip8::InputScript& script, const Options& opts) {
+int runFrames(chip8::Chip8& machine, chip8::Debugger& debugger, const Program& program,
+              const chip8::InputScript& script, const Options& opts) {
     std::error_code ec;
     std::filesystem::create_directories(opts.framesDir, ec);
     if (ec) {
@@ -313,13 +332,18 @@ int runFrames(chip8::Chip8& machine, const Program& program, const chip8::InputS
     }
     const int frames = frameCount(opts, script);
     chip8::InputPlayer input(script);
+    // The debugger view highlights what the last instructions to run changed;
+    // while paused, the highlights of the last step stay up.
+    chip8::Chip8 previous = machine;
     for (int f = 0; f < frames; ++f) {
-        const chip8::Chip8 before = machine;  // the debugger highlights what this frame changed
-        if (!runFrame(machine, input, f)) return 1;
+        const chip8::Chip8 before = machine;
+        const long long executed = debugger.executed();
+        if (!runTick(machine, debugger, input, f)) return 1;
+        if (debugger.executed() != executed) previous = before;
         char name[32];
         std::snprintf(name, sizeof name, "frame_%05d.png", f);
         const auto path = std::filesystem::path(opts.framesDir) / name;
-        if (!gfx::writePng(path, gfx::renderView(opts.view, machine, opts.scale, &before))) {
+        if (!gfx::writePng(path, gfx::renderView(opts.view, machine, opts.scale, &previous, &debugger))) {
             std::fprintf(stderr, "error: cannot write %s\n", path.string().c_str());
             return 1;
         }
@@ -360,8 +384,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (opts.check) return runCheck(machine, program, script, opts);
-    if (!opts.framesDir.empty()) return runFrames(machine, program, script, opts);
+    chip8::Debugger debugger(machine);
+    for (const auto address : opts.breakpoints) debugger.addBreakpoint(address);
+
+    if (opts.check) return runCheck(machine, debugger, program, script, opts);
+    if (!opts.framesDir.empty()) return runFrames(machine, debugger, program, script, opts);
 
     frontend::WindowOptions window;
     const std::string name = opts.romPath.empty() ? std::string(opts.demo->name)
@@ -373,7 +400,7 @@ int main(int argc, char** argv) {
     window.mute = opts.mute;
     window.view = opts.view;
     chip8::InputPlayer input(script);
-    const int code = frontend::runWindow(machine, input, window);
+    const int code = frontend::runWindow(machine, debugger, input, window);
     reportResults(machine, program);
     return code;
 }

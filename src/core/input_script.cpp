@@ -37,10 +37,18 @@ bool parseKey(std::string_view word, int& out) {
     return true;
 }
 
+// An address in hex, with or without 0x: 2A4, 0x2A4.
+bool parseAddress(std::string_view word, int& out) {
+    if (word.size() > 2 && word[0] == '0' && (word[1] == 'x' || word[1] == 'X')) word.remove_prefix(2);
+    const auto result = std::from_chars(word.data(), word.data() + word.size(), out, 16);
+    return result.ec == std::errc() && result.ptr == word.data() + word.size() && out >= 0 && out <= 0xFFF;
+}
+
 }  // namespace
 
 bool parseInputScript(std::string_view text, InputScript& script, std::string& error) {
     script.events.clear();
+    script.debugEvents.clear();
     script.endFrame = -1;
     int lineNumber = 0;
     std::size_t pos = 0;
@@ -61,16 +69,46 @@ bool parseInputScript(std::string_view text, InputScript& script, std::string& e
         };
 
         int frame = 0, key = 0;
-        if (w.size() == 3 && w[0] == "frame" && parseNumber(w[1], frame) && w[2] == "end") {
+        if (w.size() < 3 || w[0] != "frame" || !parseNumber(w[1], frame)) {
+            return fail("expected 'frame N: COMMAND', e.g. 'frame 120: press 6'");
+        }
+        const std::string_view action = w[2];
+
+        // Commands without a key.
+        if (action == "end" && w.size() == 3) {
             script.endFrame = std::max(script.endFrame, frame);
             continue;
         }
-        if (w.size() < 4 || w[0] != "frame" || !parseNumber(w[1], frame)) {
-            return fail("expected 'frame N: press|hold|release KEY' or 'frame N: end'");
+        if ((action == "pause" || action == "run") && w.size() == 3) {
+            script.debugEvents.push_back({frame, action == "pause" ? DebugAction::Pause : DebugAction::Run});
+            continue;
         }
-        if (!parseKey(w[3], key)) return fail("key must be one hex digit 0-9 or A-F");
+        if (action == "break" || action == "clear") {
+            int address = 0;
+            if (w.size() != 4 || !parseAddress(w[3], address)) {
+                return fail("expected '" + std::string(action) + " ADDRESS' in hex, e.g. 'break 2A4'");
+            }
+            script.debugEvents.push_back({frame, action == "break" ? DebugAction::Break : DebugAction::Clear,
+                                          static_cast<std::uint16_t>(address)});
+            continue;
+        }
+        if (action == "step") {
+            if (w.size() == 4 && w[3] == "frame") {
+                script.debugEvents.push_back({frame, DebugAction::StepFrame});
+                continue;
+            }
+            int count = 1, every = 1;
+            const bool countOk = w.size() < 4 || (parseNumber(w[3], count) && count > 0);
+            const bool everyOk = w.size() != 6 || (w[4] == "every" && parseNumber(w[5], every) && every > 0);
+            if (!countOk || !everyOk || w.size() == 5 || w.size() > 6) {
+                return fail("expected 'step', 'step N', 'step N every K' or 'step frame'");
+            }
+            for (int k = 0; k < count; ++k) script.debugEvents.push_back({frame + k * every, DebugAction::Step});
+            continue;
+        }
 
-        const std::string_view action = w[2];
+        if (w.size() < 4) return fail("unknown command '" + std::string(action) + "'");
+        if (!parseKey(w[3], key)) return fail("key must be one hex digit 0-9 or A-F");
         if (action == "press") {
             int frames = kDefaultPressFrames;
             if (w.size() == 6 && w[4] == "for") {
@@ -88,13 +126,27 @@ bool parseInputScript(std::string_view text, InputScript& script, std::string& e
     }
     std::stable_sort(script.events.begin(), script.events.end(),
                      [](const KeyEvent& a, const KeyEvent& b) { return a.frame < b.frame; });
+    std::stable_sort(script.debugEvents.begin(), script.debugEvents.end(),
+                     [](const DebugEvent& a, const DebugEvent& b) { return a.frame < b.frame; });
     return true;
 }
 
-void InputPlayer::apply(int frame, Chip8& machine) {
+void InputPlayer::apply(int frame, Chip8& machine, Debugger* debugger) {
     while (next_ < script_.events.size() && script_.events[next_].frame <= frame) {
         const KeyEvent& e = script_.events[next_++];
         machine.setKey(e.key, e.down);
+    }
+    while (nextDebug_ < script_.debugEvents.size() && script_.debugEvents[nextDebug_].frame <= frame) {
+        const DebugEvent& e = script_.debugEvents[nextDebug_++];
+        if (!debugger) continue;
+        switch (e.action) {
+            case DebugAction::Break: debugger->addBreakpoint(e.address); break;
+            case DebugAction::Clear: debugger->removeBreakpoint(e.address); break;
+            case DebugAction::Pause: debugger->pause(); break;
+            case DebugAction::Step: debugger->step(); break;
+            case DebugAction::StepFrame: debugger->stepFrame(); break;
+            case DebugAction::Run: debugger->run(); break;
+        }
     }
 }
 

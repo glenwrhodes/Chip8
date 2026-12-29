@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/chip8.h"
+#include "core/debugger.h"
 #include "gfx/debug_view.h"
 #include "gfx/font.h"
 #include "gfx/screen.h"
@@ -234,4 +235,41 @@ TEST_CASE("the lower sections show the sprite at I, the byte at I, what changed,
     // Without a previous picture nothing is boxed as changed.
     const auto plain = gfx::renderDebugView(m, 10);
     CHECK(std::count(plain.pixels.begin(), plain.pixels.end(), gfx::kPanelChangedBox) == 0);
+}
+
+TEST_CASE("stepping moves the bar down a line at a time, and the listing pages on every 8 lines") {
+    chip8::Chip8 m;
+    m.pc = 0x380;  // (0x380 / 2) % 8 == 0: the bar starts a page on line 2
+    std::vector<int> bars;
+    for (int k = 0; k < 10; ++k, m.pc += 2) bars.push_back(gfx::codeListing(m).current);
+    CHECK(bars == std::vector<int>{2, 3, 4, 5, 6, 7, 8, 9, 2, 3});
+    m.pc = 0x285;  // code at odd addresses stays aligned
+    CHECK(gfx::codeListing(m).lines[gfx::codeListing(m).current].starts_with("285 "));
+}
+
+TEST_CASE("the debug view shows whether the run is paused, and a marker beside each breakpoint") {
+    chip8::Chip8 m;
+    chip8::Debugger debugger(m);
+    CHECK(gfx::debugStatus(nullptr).empty());
+    CHECK(gfx::debugStatus(&debugger) == "RUNNING");
+    chip8::Chip8 other;
+    chip8::Debugger paused(other);
+    paused.pause();
+    CHECK(gfx::debugStatus(&paused) == "PAUSED");
+
+    debugger.addBreakpoint(0x200);
+    debugger.tick();  // stops at once, before the instruction at 200
+    CHECK(gfx::debugStatus(&debugger) == "BREAK");
+
+    const auto l = gfx::debugLayout(10);
+    const auto listing = gfx::codeListing(m);
+    const int f = l.fontScale, advance = gfx::kGlyphAdvance * f;
+    const auto image = gfx::renderDebugView(m, 10, nullptr, &debugger);
+    const int markerX = l.codeX - 2 * advance + f;
+    auto markerAt = [&](int k) {
+        return image.at(markerX, l.textY + (gfx::kCodeFirstLine + k) * l.lineHeight + 2 * f);
+    };
+    CHECK(markerAt(listing.current) == gfx::kPanelBreak);
+    CHECK(markerAt(listing.current + 1) == gfx::kPanelBackground);
+    CHECK(showsText(image, l.codeX + 19 * advance, l.textY, "BREAK", f, gfx::kPanelBreak));
 }
