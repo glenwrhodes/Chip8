@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Tiny Moosh Games Inc.
+#include "core/chip8.h"
+
+#include <algorithm>
+
+namespace chip8 {
+
+namespace {
+
+// The standard 4x5 hex digit font, 0 to F.
+constexpr std::array<std::uint8_t, 16 * kFontGlyphBytes> kFont = {
+    0xF0, 0x90, 0x90, 0x90, 0xF0,  // 0
+    0x20, 0x60, 0x20, 0x20, 0x70,  // 1
+    0xF0, 0x10, 0xF0, 0x80, 0xF0,  // 2
+    0xF0, 0x10, 0xF0, 0x10, 0xF0,  // 3
+    0x90, 0x90, 0xF0, 0x10, 0x10,  // 4
+    0xF0, 0x80, 0xF0, 0x10, 0xF0,  // 5
+    0xF0, 0x80, 0xF0, 0x90, 0xF0,  // 6
+    0xF0, 0x10, 0x20, 0x40, 0x40,  // 7
+    0xF0, 0x90, 0xF0, 0x90, 0xF0,  // 8
+    0xF0, 0x90, 0xF0, 0x10, 0xF0,  // 9
+    0xF0, 0x90, 0xF0, 0x90, 0x90,  // A
+    0xE0, 0x90, 0xE0, 0x90, 0xE0,  // B
+    0xF0, 0x80, 0x80, 0x80, 0xF0,  // C
+    0xE0, 0x90, 0x90, 0x90, 0xE0,  // D
+    0xF0, 0x80, 0xF0, 0x80, 0xF0,  // E
+    0xF0, 0x80, 0xF0, 0x80, 0x80,  // F
+};
+
+constexpr std::uint16_t kAddressMask = 0x0FFF;
+
+}  // namespace
+
+Chip8::Chip8() { reset(); }
+
+void Chip8::reset() {
+    memory.fill(0);
+    v.fill(0);
+    stack.fill(0);
+    display.fill(0);
+    i = 0;
+    pc = kProgramStart;
+    sp = 0;
+    delayTimer = 0;
+    soundTimer = 0;
+    lastOpcode = 0;
+    std::copy(kFont.begin(), kFont.end(), memory.begin() + kFontStart);
+}
+
+bool Chip8::loadProgram(std::span<const std::uint8_t> program) {
+    if (program.size() > kMemorySize - kProgramStart) return false;
+    std::copy(program.begin(), program.end(), memory.begin() + kProgramStart);
+    return true;
+}
+
+StepResult Chip8::step() {
+    const std::uint16_t opcode =
+        static_cast<std::uint16_t>(memory[pc & kAddressMask] << 8 | memory[(pc + 1) & kAddressMask]);
+    lastOpcode = opcode;
+    pc = (pc + 2) & kAddressMask;
+
+    const int x = (opcode >> 8) & 0xF;
+    const int y = (opcode >> 4) & 0xF;
+    const int n = opcode & 0xF;
+    const std::uint8_t nn = opcode & 0xFF;
+    const std::uint16_t nnn = opcode & 0xFFF;
+
+    switch (opcode >> 12) {
+        case 0x0:
+            if (opcode == 0x00E0) {  // 00E0: clear the screen
+                display.fill(0);
+                return StepResult::Ok;
+            }
+            break;
+        case 0x1:  // 1NNN: jump to NNN
+            pc = nnn;
+            return StepResult::Ok;
+        case 0x6:  // 6XNN: VX = NN
+            v[x] = nn;
+            return StepResult::Ok;
+        case 0xD:  // DXYN: draw an 8xN sprite from memory[I] at (VX, VY)
+            drawSprite(x, y, n);
+            return StepResult::Ok;
+        case 0xF:
+            if (nn == 0x29) {  // FX29: I = address of the font glyph for the low nibble of VX
+                i = static_cast<std::uint16_t>(kFontStart + (v[x] & 0xF) * kFontGlyphBytes);
+                return StepResult::Ok;
+            }
+            break;
+        default:
+            break;
+    }
+    return StepResult::UnknownOpcode;
+}
+
+// The start position wraps around the screen; the sprite itself is clipped at
+// the edges (original COSMAC VIP behaviour). VF = 1 if any lit pixel was erased.
+void Chip8::drawSprite(int vx, int vy, int rows) {
+    const int x0 = v[vx] % kDisplayWidth;
+    const int y0 = v[vy] % kDisplayHeight;
+    v[0xF] = 0;
+    for (int row = 0; row < rows; ++row) {
+        const int py = y0 + row;
+        if (py >= kDisplayHeight) break;
+        const std::uint8_t bits = memory[(i + row) & kAddressMask];
+        for (int col = 0; col < 8; ++col) {
+            const int px = x0 + col;
+            if (px >= kDisplayWidth) break;
+            if ((bits & (0x80 >> col)) == 0) continue;
+            std::uint8_t& cell = display[py * kDisplayWidth + px];
+            if (cell) v[0xF] = 1;
+            cell ^= 1;
+        }
+    }
+}
+
+}  // namespace chip8
