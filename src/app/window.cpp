@@ -13,6 +13,7 @@
 #include "app/keymap.h"
 #include "app/tone.h"
 #include "gfx/png.h"
+#include "gfx/shell_view.h"
 #include "gfx/view.h"
 
 namespace frontend {
@@ -199,6 +200,8 @@ int runWindow(Session& session, chip8::InputPlayer& input, const WindowOptions& 
     bool halted = false;
     chip8::Chip8 previous = machine;  // as it was before the instructions last shown ran
     std::string shownTitle;             // what the title bar says now
+    const gfx::ShellLayout shell = gfx::shellLayout(options.scale);
+    int mouseKey = -1;                  // the shell key held down with the mouse
 
     while (running) {
         SDL_Event event;
@@ -210,6 +213,17 @@ int runWindow(Session& session, chip8::InputPlayer& input, const WindowOptions& 
                     previous = machine;
                 }
                 SDL_free(event.drop.file);
+            }
+            // Clicking a key on the handheld holds it down until the button is let go. The
+            // renderer's logical size means the mouse position is already in picture pixels.
+            if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT &&
+                gfx::hasShell(options.view)) {
+                mouseKey = gfx::shellKeyAt(shell, event.button.x, event.button.y);
+                if (mouseKey >= 0) machine.setKey(mouseKey, true);
+            }
+            if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT && mouseKey >= 0) {
+                machine.setKey(mouseKey, false);
+                mouseKey = -1;
             }
             if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
                 if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE) running = false;

@@ -237,14 +237,17 @@ MemoryDump memoryDump(const chip8::Chip8& m) {
 }
 
 DebugLayout debugLayout(int scale) {
+    return debugLayout(scale, chip8::kDisplayWidth * scale, chip8::kDisplayHeight * scale);
+}
+
+DebugLayout debugLayout(int scale, int displayWidth, int displayHeight) {
     DebugLayout l{};
     l.fontScale = std::max(1, scale / 5);
     const int f = l.fontScale, advance = kGlyphAdvance * f;
-    const int displayWidth = chip8::kDisplayWidth * scale;
-    const int displayHeight = chip8::kDisplayHeight * scale;
     l.lineHeight = 10 * f;
 
-    // Top: the display, then the side panel with the register and code columns.
+    // Top: the display (or the picture in its place), then the side panel with
+    // the register and code columns.
     l.panelX = displayWidth;
     l.textX = displayWidth + 2 * advance;
     l.codeX = l.textX + (kRegisterChars + kColumnGap) * advance;
@@ -278,10 +281,12 @@ std::string debugStatus(const chip8::Debugger* debugger) {
 
 Image renderDebugView(const chip8::Chip8& machine, int scale, const chip8::Chip8* previous,
                       const chip8::Debugger* debugger, const Image* screen) {
-    const DebugLayout l = debugLayout(scale);
+    const Image display = screen ? Image(0, 0) : renderDisplay(machine, scale);
+    const Image& picture = screen ? *screen : display;
+    const DebugLayout l = debugLayout(scale, picture.width, picture.height);
     const int f = l.fontScale;
     Image image(l.width, l.height, kPanelBackground);
-    blit(image, screen ? *screen : renderDisplay(machine, scale), 0, 0);
+    blit(image, picture, 0, 0);
     const int dividerY = l.bottomY - 5 * f - f;
     fillRect(image, l.panelX, 0, f, dividerY, kPanelDivider);
     fillRect(image, 0, dividerY, l.width, f, kPanelDivider);

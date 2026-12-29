@@ -18,8 +18,10 @@
 //   --quirks P        quirk preset: vip (default) or octo
 //   --quirk Q=on|off  one quirk (see core/settings.h)
 //   --speed N         instructions per frame (default 12)
-//   --view V          what to show: screen, debug (registers, code, memory, stack, keypad) or
-//                     shell (the handheld). The window opens in shell, --frames in screen.
+//   --view V          what to show: screen, debug (registers, code, memory, stack, keypad),
+//                     shell (the handheld) or shell+debug (the handheld with the debugger
+//                     beside it). The window opens in shell, --frames in screen. In the
+//                     shell views, clicking a key on the handheld presses it.
 //   --break ADDR      pause just before the instruction at ADDR (hex) runs; may be repeated
 //
 // A ROM can carry its settings in a file next to it with the same name and a
@@ -102,7 +104,7 @@ void printUsage() {
                  "       chip8 [ROM] [options] --frames DIR save each frame as a PNG\n"
                  "options: --demo NAME  --input SCRIPT  --seed N  --count N  --scale S\n"
                  "         --mute  --screenshot PNG (window, with --count)\n"
-                 "         --view screen|debug|shell  --break ADDR  --quirks vip|octo  --quirk NAME=on|off  --speed N\n"
+                 "         --view screen|debug|shell|shell+debug  --break ADDR  --quirks vip|octo  --quirk NAME=on|off  --speed N\n"
                  "keypad: 1 2 3 4 / Q W E R / A S D F / Z X C V   Esc quits\n"
                  "debugger: Space/F5 pause/run  N/F10 step  M/F11 step frame  F9 breakpoint at PC\n"
                  "games: F2 reset  F3 back to the picker  drop a ROM on the window to load it\n"

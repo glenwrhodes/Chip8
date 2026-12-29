@@ -33,18 +33,30 @@ void fillCircle(Image& image, int cx, int cy, int radius, std::uint32_t colour) 
     }
 }
 
-// One raised key: a shadow under it, a lighter rim along its top, the digit.
-void drawKey(Image& image, const ShellLayout& l, int x, int y, int key) {
-    const int size = l.keySize, r = size / 4, f = l.fontScale, lift = std::max(1, l.unit / 3);
-    const std::uint32_t face = key >= 0xA ? kShellKeyHex : kShellKey;
-    const std::uint32_t rim = face == kShellKey ? 0x6A6E78 : 0xB0455A;
-    fillRoundRect(image, x, y + lift, size, size, r, kShellKeyShadow);
-    fillRoundRect(image, x, y, size, size, r, rim);
-    fillRoundRect(image, x, y + f, size, size - f, r, face);
+// One key. Up: raised on its shadow, with a lighter rim along its top.
+// Down: sunk onto its shadow, darker, with no rim.
+void drawKey(Image& image, const ShellLayout& l, int x, int y, int key, bool down) {
+    const int size = l.keySize, r = size / 4, f = l.fontScale, travel = l.keyTravel;
+    const bool hex = key >= 0xA;
+    fillRoundRect(image, x, y + travel, size, size, r, kShellKeyShadow);
+    if (down) {
+        y += travel;
+        fillRoundRect(image, x, y, size, size, r, hex ? kShellKeyHexPressed : kShellKeyPressed);
+    } else {
+        fillRoundRect(image, x, y, size, size, r, hex ? 0xB0455A : 0x6A6E78);  // the rim
+        fillRoundRect(image, x, y + f, size, size - f, r, hex ? kShellKeyHex : kShellKey);
+    }
     const char digit[2] = {"0123456789ABCDEF"[key], 0};
     const int scale = 2 * f;
     drawText(image, x + (size - kGlyphWidth * scale) / 2, y + (size - kGlyphHeight * scale) / 2, digit,
-             kShellKeyLabel, scale);
+             down ? kShellLabel : kShellKeyLabel, scale);
+}
+
+void drawLed(Image& image, const ShellLayout& l, int x, int y, std::uint32_t colour, const char* label) {
+    const int f = l.fontScale;
+    fillCircle(image, x, y, l.ledRadius + f, kShellBodyShadow);
+    fillCircle(image, x, y, l.ledRadius, colour);
+    drawText(image, x + l.ledRadius + 2 * f + l.unit / 2, y - kGlyphHeight * f / 2, label, kShellBezel, f);
 }
 
 }  // namespace
@@ -72,6 +84,7 @@ ShellLayout shellLayout(int scale) {
 
     l.keySize = 5 * u;
     l.keyGap = 3 * u / 2;
+    l.keyTravel = std::max(1, u / 2);
     const int keypadSize = 4 * l.keySize + 3 * l.keyGap;
     l.keypadX = l.bezelX + l.bezelW + 3 * u + (26 * u - keypadSize) / 2;
     l.keypadY = l.bezelY + (l.bezelH - keypadSize) / 2;
@@ -79,10 +92,22 @@ ShellLayout shellLayout(int scale) {
     l.ledRadius = std::max(2, u);
     l.ledX = l.bodyX + 3 * u + 3 * u;
     l.ledY = l.bezelY + 3 * u;
+    l.soundLedX = l.ledX;
+    l.soundLedY = l.ledY + 4 * u;
     return l;
 }
 
-Image renderShellView(const chip8::Chip8& /*machine*/, int scale, const Image& screen) {
+int shellKeyAt(const ShellLayout& l, int x, int y) {
+    const int pitch = l.keySize + l.keyGap;
+    const int dx = x - l.keypadX, dy = y - l.keypadY;
+    if (dx < 0 || dy < 0) return -1;
+    const int col = dx / pitch, row = dy / pitch;
+    // Inside a key (or its travel), not the gap between keys.
+    if (col > 3 || row > 3 || dx % pitch >= l.keySize || dy % pitch >= l.keySize + l.keyTravel) return -1;
+    return kKeypadLayout[row][col];
+}
+
+Image renderShellView(const chip8::Chip8& machine, int scale, const Image& screen) {
     const ShellLayout l = shellLayout(scale);
     const int u = l.unit, f = l.fontScale;
     Image image(l.width, l.height, kShellBackdrop);
@@ -115,10 +140,9 @@ Image renderShellView(const chip8::Chip8& /*machine*/, int scale, const Image& s
     drawText(image, l.screenX + textWidth("CHIP8 ", nameScale), nameY + (kGlyphHeight * (nameScale - f)), "POCKET",
              kShellStripeOrange, f);
 
-    // Left: the power LED and its label, and the speaker grille below.
-    fillCircle(image, l.ledX, l.ledY, l.ledRadius + f, kShellBodyShadow);
-    fillCircle(image, l.ledX, l.ledY, l.ledRadius, kShellLedOn);
-    drawText(image, l.ledX + l.ledRadius + 2 * f + u / 2, l.ledY - kGlyphHeight * f / 2, "POWER", kShellBezel, f);
+    // Left: the power and sound LEDs, and the speaker grille below.
+    drawLed(image, l, l.ledX, l.ledY, kShellLedOn, "POWER");
+    drawLed(image, l, l.soundLedX, l.soundLedY, machine.soundTimer > 0 ? kShellSoundOn : kShellSoundOff, "SOUND");
     const int holeR = std::max(1, 3 * u / 5), pitch = 5 * u / 2;
     const int grilleX = l.bodyX + 3 * u + (18 * u - 4 * pitch) / 2;
     const int grilleY = l.bezelY + 14 * u;
@@ -126,11 +150,12 @@ Image renderShellView(const chip8::Chip8& /*machine*/, int scale, const Image& s
         for (int col = 0; col < 5; ++col) fillCircle(image, grilleX + col * pitch, grilleY + row * pitch, holeR, kShellGrille);
     }
 
-    // Right: the keypad, laid out as on the COSMAC VIP.
+    // Right: the keypad, laid out as on the COSMAC VIP, with the keys that are down pressed in.
     for (int row = 0; row < 4; ++row) {
         for (int col = 0; col < 4; ++col) {
-            drawKey(image, l, l.keypadX + col * (l.keySize + l.keyGap), l.keypadY + row * (l.keySize + l.keyGap),
-                    kKeypadLayout[row][col]);
+            const int key = kKeypadLayout[row][col];
+            drawKey(image, l, l.keypadX + col * (l.keySize + l.keyGap), l.keypadY + row * (l.keySize + l.keyGap), key,
+                    machine.keyDown(key));
         }
     }
     return image;

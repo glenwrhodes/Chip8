@@ -14,6 +14,8 @@ bool parseView(std::string_view name, View& view) {
         view = View::Debug;
     } else if (name == "shell") {
         view = View::Shell;
+    } else if (name == "shell+debug") {
+        view = View::ShellDebug;
     } else {
         return false;
     }
@@ -27,6 +29,10 @@ Image renderView(View view, const chip8::Chip8& machine, int scale, const chip8:
         // Nothing runs behind the picker, so no RUNNING/PAUSED status then.
         case View::Debug: return renderDebugView(machine, scale, previous, picker ? nullptr : debugger, &screen);
         case View::Shell: return renderShellView(machine, scale, screen);
+        case View::ShellDebug: {
+            const Image shell = renderShellView(machine, scale, screen);
+            return renderDebugView(machine, scale, previous, picker ? nullptr : debugger, &shell);
+        }
         case View::Screen: break;
     }
     return screen;
